@@ -13,9 +13,11 @@
 #   bash tools/flexure3d/euler/pack_small.sh OUT.tar.gz DIR...
 #
 # Options:
-#   --max-size N   largest file packed, in MiB (default: 5)
-#   --dry-run      list what would be packed, write nothing
-#   -h, --help     this text
+#   --max-size N     largest file packed, in MiB (default: 5)
+#   --include GLOB   also pack files whose name matches GLOB, e.g. '*.npz'
+#                    (repeatable; the size limit still applies)
+#   --dry-run        list what would be packed, write nothing
+#   -h, --help       this text
 #
 # Each folder is stored under its own name, so two folders with the same name
 # are refused. OUT must end in .tar.gz and must not exist yet.
@@ -28,11 +30,11 @@ set -euo pipefail
 umask 077
 
 # Text files worth bringing back, and folders that only hold caches.
-readonly NAME_PATTERNS=('*.json' '*.csv' '*.yaml' '*.yml' '*.sbatch' '*.slurm' '*.sh'
+NAME_PATTERNS=('*.json' '*.csv' '*.yaml' '*.yml' '*.sbatch' '*.slurm' '*.sh'
   '*.out' '*.err' '*.log' '*.txt' '*.md')
 readonly CACHE_DIRS=(container_home tmp xdg pyop2 tsfc .cache .apptainer_cache __pycache__ .git)
 
-usage() { sed -n '2,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 die() {
   printf 'pack_small.sh: %s\n' "$*" >&2
@@ -47,6 +49,11 @@ while [[ $# -gt 0 ]]; do
     --max-size)
       [[ $# -ge 2 && "$2" =~ ^[1-9][0-9]*$ ]] || die "--max-size needs a positive integer (MiB)"
       MAX_MIB="$2"
+      shift 2
+      ;;
+    --include)
+      [[ $# -ge 2 && -n "$2" && "$2" != */* ]] || die "--include needs a file-name pattern such as '*.npz'"
+      NAME_PATTERNS+=("$2")
       shift 2
       ;;
     --dry-run)
