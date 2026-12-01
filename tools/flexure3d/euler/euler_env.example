@@ -1,0 +1,58 @@
+# Site values for the flexure3d Euler scripts (template).
+#
+# The scripts in tools/flexure3d/euler/ read every path, image and account from
+# one environment file on Euler, so no site value is committed. To create
+# yours, copy this template outside every git clone and fill in the values:
+#
+#   mkdir -p ~/.config/flexure3d
+#   cp tools/flexure3d/euler/euler_env.example ~/.config/flexure3d/euler_env
+#   chmod 600 ~/.config/flexure3d/euler_env
+#   nano ~/.config/flexure3d/euler_env
+#
+# The scripts read the file named by $FLEXURE_ENV_FILE, default
+# ~/.config/flexure3d/euler_env. They check at start that every variable they
+# need is set and that the paths exist, and stop with a message otherwise.
+#
+# Format: a bash file of `export NAME="value"` lines; $HOME and $SCRATCH may be
+# used. The variables are exported because flexure_to's own batch-script
+# generator reads FIREDRAKE_SIF, SLURM_ACCOUNT and SLURM_PARTITION from the
+# environment. No secrets: tokens and passwords never go into this file.
+#
+# Values marked TODO(T00) are filled in from the Euler inventory (task T00,
+# phase 2).
+
+# --- Clones (outside $SCRATCH, which is purged after 15 days) ---------------
+
+# Clone of the EngiBench fork, branch feat/flexure3d.
+export FLEXURE_ENGIBENCH_DIR="" # TODO(T00), for example "$HOME/<dir>/EngiBench"
+
+# Clone of IDEALLab/TO_fixtures at tag v1.5.2 (git checkout v1.5.2).
+export FLEXURE_TO_FIXTURES_DIR="" # TODO(T00), for example "$HOME/<dir>/TO_fixtures"
+
+# Clone of IDEALLab/EngiOpt, default branch.
+export FLEXURE_ENGIOPT_DIR="" # TODO(T00), for example "$HOME/<dir>/EngiOpt"
+
+# --- Container image --------------------------------------------------------
+
+# Absolute path of the Apptainer image of firedrakeproject/firedrake:2026.4.2.
+export FIREDRAKE_SIF="" # TODO(T00)
+
+# --- Storage ----------------------------------------------------------------
+
+# Root for run directories and job logs while jobs run. Fast, but purged after
+# 15 days, so the collect scripts copy finished runs to FLEXURE_STORE.
+export FLEXURE_SCRATCH="$SCRATCH/flexure3d"
+
+# Permanent storage for finished run directories (not purged). Needs room for
+# the full run directories, which are far larger than the dataset itself.
+export FLEXURE_STORE="" # TODO(T00)
+
+# --- Slurm (optional) -------------------------------------------------------
+
+# Slurm account to charge. Leave the line commented out to use your default
+# account; the scripts then omit --account.
+# export SLURM_ACCOUNT="<slurm-account>" # TODO(T00)
+
+# Slurm partition. Leave the line commented out to let Slurm choose by the
+# requested time, which is the usual way on Euler.
+# export SLURM_PARTITION="<partition>"

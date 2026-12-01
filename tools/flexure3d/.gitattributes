@@ -1,0 +1,3 @@
+# Everything under tools/flexure3d/ runs on Linux: keep LF line endings in the
+# repository and in every checkout, including checkouts on Windows.
+* text=auto eol=lf
