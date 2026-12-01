@@ -1,0 +1,10 @@
+# T01 timing matrix (task brief T01, Part A): one batch job per line.
+# Read by tools/flexure3d/euler/submit_t01.sh. Columns, separated by tabs or spaces:
+#   id  run_file  ranks  mem_per_cpu  time_limit  cutoffs (comma separated; 0.5 is the default report)
+A1	A1.yaml	8	6G	04:00:00	0.5
+A2	A2.yaml	8	6G	08:00:00	0.5,0.4,0.6
+A3	A3.yaml	16	6G	08:00:00	0.5
+A4	A4.yaml	16	6G	08:00:00	0.5
+A5	A5.yaml	8	6G	08:00:00	0.5
+A6	A6.yaml	8	6G	08:00:00	0.5,0.4,0.6
+A7	A7.yaml	8	6G	08:00:00	0.5

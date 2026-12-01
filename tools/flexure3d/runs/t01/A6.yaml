@@ -1,0 +1,92 @@
+# T01 timing run A6: compliant tx, ty, cap 0.05, n = 24, 8 MPI ranks (ranks are set
+# by the job, not here). Linear regime, 2.0 mm / 0.1 rad targets for every
+# motion (the cycle-1 ceiling equals the target and the climb is off), 80
+# cycles from the solid start. Physics as in TO_fixtures v1.5.2
+# research/linear-control/records/2mm-tz/run.yaml; changed: mesh.n,
+# mesh.filter_radius = n / 10 = 2.4 elements (4.0 mm), motion.compliant_dofs.
+# Resolved with `python3 -m flexure_to.cli check` (flexure_to 1.5.2).
+mesh:
+  cube_size_mm: 40.0
+  n: 24
+  filter_radius: 2.4
+  heaviside_eta: 0.5
+  beta_ramp: true
+  beta_end_value: 16.0
+  beta_start_fraction: 0.5
+  beta_end_fraction: 0.95
+material:
+  preset: fibreflex40d
+  material_law: yeoh
+  geometric_nonlinear: false
+  material_nonlinear: false
+  solid_E_mpa: 21.0
+  poissons_ratio: 0.48
+  yeoh_c20_ratio: -0.25
+  yeoh_c30_ratio: 0.04
+  void_E_mpa: 0.004
+  void_nu_blend: true
+  void_poissons_ratio: 0.1
+  void_blend_soft_E_mpa: 2.8
+motion:
+  compliant_dofs:
+  - tx
+  - ty
+  translation_load_mm: 2.0
+  translation_load_by_motion: {}
+  translation_load_ramp: {}
+  rotation_load_rad: 0.1
+  initial_ceiling:
+    tx: 2.0
+    ty: 2.0
+    tz: 2.0
+    rx: 0.1
+    ry: 0.1
+    rz: 0.1
+  initial_ceiling_trans_mm: 2.0
+  initial_ceiling_rot_rad: 0.1
+  ceiling_reduce_trans_mm: 0.5
+  ceiling_reduce_rot_rad: 0.02
+  ceiling_reduce_budget: 10
+  ceiling_floor_trans_mm: 0.0
+  ceiling_floor_rot_rad: 0.0
+  ceiling_climb_trans_mm: 0.0
+  ceiling_climb_rot_rad: 0.0
+  ceiling_climb_start: 15
+  w0_grid_trans_mm: 0.25
+  w0_grid_rot_rad: 0.02
+  load_ramp: adaptive
+optimise:
+  se_constraints:
+  - 0.05
+  - 0.05
+  - 0.05
+  - 0.05
+  - 0.05
+  - 0.05
+  initial_design: solid
+  initial_design_params: {}
+  n_cycles: 80
+  mma_a0: 1.0
+  mma_c: 1000.0
+  move_limit: 0.2
+  x_min: 0.001
+  symmetry: []
+  max_vf_drop_per_cycle: 0.0
+solver:
+  displacement_pc: gamg
+  schur_fact: full
+  schur_precond: selfp
+  quadrature_degree: 6
+  newton_rtol: 1.0e-06
+  newton_max_it: 50
+  linear_rtol: 1.0e-08
+  linear_max_it: 300
+  load_steps: 14
+  load_steps_by_motion:
+    tz: 56
+  ramp_dt0: 0.125
+  ramp_dt_min: 0.000244140625
+  ramp_dt_max: 0.25
+  ramp_grow: 1.5
+  rescue_max_attempts: 4
+  rescue_move_limit: 0.05
