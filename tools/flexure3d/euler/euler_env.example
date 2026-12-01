@@ -2,12 +2,14 @@
 #
 # The scripts in tools/flexure3d/euler/ read every path, image and account from
 # one environment file on Euler, so no site value is committed. To create
-# yours, copy this template outside every git clone and fill in the values:
+# yours, copy this template outside every git clone, adjust the values if your
+# layout differs from the defaults, and check it:
 #
 #   mkdir -p ~/.config/flexure3d
 #   cp tools/flexure3d/euler/euler_env.example ~/.config/flexure3d/euler_env
 #   chmod 600 ~/.config/flexure3d/euler_env
-#   nano ~/.config/flexure3d/euler_env
+#   nano ~/.config/flexure3d/euler_env            # only if a path differs
+#   bash tools/flexure3d/euler/check_env.sh
 #
 # The scripts read the file named by $FLEXURE_ENV_FILE, default
 # ~/.config/flexure3d/euler_env. They check at start that every variable they
@@ -15,44 +17,54 @@
 #
 # Format: a bash file of `export NAME="value"` lines; $HOME and $SCRATCH may be
 # used. The variables are exported because flexure_to's own batch-script
-# generator reads FIREDRAKE_SIF, SLURM_ACCOUNT and SLURM_PARTITION from the
-# environment. No secrets: tokens and passwords never go into this file.
+# generator reads FIREDRAKE_SIF, FLEXURE_SCRATCH, SLURM_ACCOUNT and
+# SLURM_PARTITION from the environment. No secrets: tokens and passwords never
+# go into this file.
 #
-# Values marked TODO(T00) are filled in from the Euler inventory (task T00,
-# phase 2).
+# The defaults assume the layout used for this project: the three clones
+# directly in $HOME, the image in $HOME/containers. Nothing that must survive
+# lives under $SCRATCH, which is purged after 15 days.
 
-# --- Clones (outside $SCRATCH, which is purged after 15 days) ---------------
+# --- Clones (outside $SCRATCH) ------------------------------------------------
 
 # Clone of the EngiBench fork, branch feat/flexure3d.
-export FLEXURE_ENGIBENCH_DIR="" # TODO(T00), for example "$HOME/<dir>/EngiBench"
+export FLEXURE_ENGIBENCH_DIR="$HOME/EngiBench"
 
-# Clone of IDEALLab/TO_fixtures at tag v1.5.2 (git checkout v1.5.2).
-export FLEXURE_TO_FIXTURES_DIR="" # TODO(T00), for example "$HOME/<dir>/TO_fixtures"
+# Clone of IDEALLab/TO_fixtures, checked out at tag v1.5.2
+# (git switch --detach v1.5.2). The repository is private: clone it over SSH.
+export FLEXURE_TO_FIXTURES_DIR="$HOME/TO_fixtures"
 
 # Clone of IDEALLab/EngiOpt, default branch.
-export FLEXURE_ENGIOPT_DIR="" # TODO(T00), for example "$HOME/<dir>/EngiOpt"
+export FLEXURE_ENGIOPT_DIR="$HOME/EngiOpt"
 
-# --- Container image --------------------------------------------------------
+# --- Container image ----------------------------------------------------------
 
-# Absolute path of the Apptainer image of firedrakeproject/firedrake:2026.4.2.
-export FIREDRAKE_SIF="" # TODO(T00)
+# Apptainer image of docker://firedrakeproject/firedrake:2026.4.2 (about
+# 2.5 GiB). Pull it on a login node: compute nodes have no internet access.
+export FIREDRAKE_SIF="$HOME/containers/firedrake-2026.4.2.sif"
 
-# --- Storage ----------------------------------------------------------------
+# --- Storage ------------------------------------------------------------------
 
 # Root for run directories and job logs while jobs run. Fast, but purged after
 # 15 days, so the collect scripts copy finished runs to FLEXURE_STORE.
+# flexure_to's batch-script generator binds this directory into the container
+# and keeps its Apptainer cache below it, so run directories must lie inside it.
 export FLEXURE_SCRATCH="$SCRATCH/flexure3d"
 
-# Permanent storage for finished run directories (not purged). Needs room for
-# the full run directories, which are far larger than the dataset itself.
-export FLEXURE_STORE="" # TODO(T00)
+# Permanent storage for finished run directories (not purged). The default is
+# in $HOME, whose quota on Euler is 45 GB and 450,000 files (see `lquota`).
+# If you have group storage under /cluster/project or /cluster/work, use that
+# instead.
+export FLEXURE_STORE="$HOME/flexure3d/store"
 
-# --- Slurm (optional) -------------------------------------------------------
+# --- Slurm (optional) ---------------------------------------------------------
 
 # Slurm account to charge. Leave the line commented out to use your default
-# account; the scripts then omit --account.
-# export SLURM_ACCOUNT="<slurm-account>" # TODO(T00)
+# account (`sacctmgr show user $USER format=User,DefaultAccount`); the scripts
+# then omit --account. Do not set it to an empty string.
+# export SLURM_ACCOUNT="<slurm-account>"
 
-# Slurm partition. Leave the line commented out to let Slurm choose by the
-# requested time, which is the usual way on Euler.
+# Slurm partition. Leave the line commented out: on Euler a submit plugin
+# assigns the partition from the job's request (a 1 h job without --partition
+# ran in normal.4h). Do not set it to an empty string.
 # export SLURM_PARTITION="<partition>"
