@@ -1,0 +1,52 @@
+{
+  "batch": "t03",
+  "max_running": 20,
+  "reevaluate": ["tz-c05", "rx-c10"],
+  "samples": [
+    {"sample_id": "tx-c02", "caps": {"tx": 0.02}},
+    {"sample_id": "tx-c05", "caps": {"tx": 0.05}},
+    {"sample_id": "tx-c10", "caps": {"tx": 0.1}},
+    {"sample_id": "tx-c20", "caps": {"tx": 0.2}},
+    {"sample_id": "tx-c40", "caps": {"tx": 0.4}},
+    {"sample_id": "tz-c02", "caps": {"tz": 0.02}},
+    {"sample_id": "tz-c05", "caps": {"tz": 0.05}},
+    {"sample_id": "tz-c10", "caps": {"tz": 0.1}},
+    {"sample_id": "tz-c20", "caps": {"tz": 0.2}},
+    {"sample_id": "tz-c40", "caps": {"tz": 0.4}},
+    {"sample_id": "rx-c02", "caps": {"rx": 0.02}},
+    {"sample_id": "rx-c05", "caps": {"rx": 0.05}},
+    {"sample_id": "rx-c10", "caps": {"rx": 0.1}},
+    {"sample_id": "rx-c20", "caps": {"rx": 0.2}},
+    {"sample_id": "rx-c40", "caps": {"rx": 0.4}},
+    {"sample_id": "rz-c02", "caps": {"rz": 0.02}},
+    {"sample_id": "rz-c05", "caps": {"rz": 0.05}},
+    {"sample_id": "rz-c10", "caps": {"rz": 0.1}},
+    {"sample_id": "rz-c20", "caps": {"rz": 0.2}},
+    {"sample_id": "rz-c40", "caps": {"rz": 0.4}},
+
+    {"sample_id": "tx-ty-c10", "caps": {"tx": 0.1, "ty": 0.1}},
+    {"sample_id": "tx-tz-c10", "caps": {"tx": 0.1, "tz": 0.1}},
+    {"sample_id": "tx-rx-c10", "caps": {"tx": 0.1, "rx": 0.1}},
+    {"sample_id": "tx-ry-c10", "caps": {"tx": 0.1, "ry": 0.1}},
+    {"sample_id": "tx-rz-c10", "caps": {"tx": 0.1, "rz": 0.1}},
+    {"sample_id": "tz-rx-c10", "caps": {"tz": 0.1, "rx": 0.1}},
+    {"sample_id": "tz-rz-c10", "caps": {"tz": 0.1, "rz": 0.1}},
+    {"sample_id": "rx-ry-c10", "caps": {"rx": 0.1, "ry": 0.1}},
+    {"sample_id": "rx-rz-c10", "caps": {"rx": 0.1, "rz": 0.1}},
+
+    {"sample_id": "tx-ty-tz-c10", "caps": {"tx": 0.1, "ty": 0.1, "tz": 0.1}},
+    {"sample_id": "rx-ry-rz-c10", "caps": {"rx": 0.1, "ry": 0.1, "rz": 0.1}},
+    {"sample_id": "tx-ty-rz-c10", "caps": {"tx": 0.1, "ty": 0.1, "rz": 0.1}},
+
+    {"sample_id": "tx-c05-ty-c20", "caps": {"tx": 0.05, "ty": 0.2}},
+
+    {"sample_id": "tz-c05-rep2", "caps": {"tz": 0.05}, "note": "Repeat of tz-c05."},
+    {"sample_id": "rx-c10-rep2", "caps": {"rx": 0.1}, "note": "Repeat of rx-c10."},
+    {"sample_id": "rx-c10-rep3", "caps": {"rx": 0.1}, "note": "Repeat of rx-c10."},
+
+    {"sample_id": "tz-c05-rnd1", "caps": {"tz": 0.05}, "initial_design": "random", "seed": 1},
+    {"sample_id": "tz-c05-rnd2", "caps": {"tz": 0.05}, "initial_design": "random", "seed": 2},
+    {"sample_id": "rx-c10-rnd1", "caps": {"rx": 0.1}, "initial_design": "random", "seed": 1},
+    {"sample_id": "rx-c10-rnd2", "caps": {"rx": 0.1}, "initial_design": "random", "seed": 2}
+  ]
+}
