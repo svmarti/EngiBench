@@ -1,0 +1,4 @@
+job_id	attempt	step	start_utc	end_utc	seconds	exit	note
+1000_0	0	container-info	2026-01-01T00:00:00Z	2026-01-01T00:00:00Z	1	0	-
+1000_0	0	run	2026-01-01T00:00:00Z	2026-01-01T00:00:00Z	1650	0	fresh start
+1000_0	0	evaluate-0.5	2026-01-01T00:00:00Z	2026-01-01T00:00:00Z	31	0	wrote evaluation.json

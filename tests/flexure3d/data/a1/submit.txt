@@ -1,0 +1,4 @@
+batch=fixture
+engibench_commit=0000000
+to_fixtures=v1.5.2
+image=/path/to/firedrake-2026.4.2.sif

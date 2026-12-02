@@ -1,0 +1,204 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from typing import Any
+
+import pytest
+
+from tools.flexure3d.dataset import sample_spec
+from tools.flexure3d.dataset.sample_spec import Batch
+from tools.flexure3d.dataset.sample_spec import load_batch
+from tools.flexure3d.dataset.sample_spec import load_spec
+from tools.flexure3d.dataset.sample_spec import SampleSpec
+from tools.flexure3d.dataset.sample_spec import SpecError
+from tools.flexure3d.dataset.sample_spec import write_sample
+
+TOOLS = Path(sample_spec.__file__).parents[1]
+BATCH_FILES = sorted((TOOLS / "specs").glob("*.json"))
+COMMITTED = [
+    pytest.param(spec, id=f"{path.stem}-{spec.sample_id}") for path in BATCH_FILES for spec in load_batch(path).samples
+]
+
+
+def clone_python(clone: Path, *args: str) -> "subprocess.CompletedProcess[str]":
+    """Run Python in the clone without leaving compiled files in it."""
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8"}
+    return subprocess.run([sys.executable, *args], cwd=clone, env=env, capture_output=True, encoding="utf-8", check=False)
+
+
+def flat(sections: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    return {f"{section}.{name}": value for section, entries in sections.items() for name, value in entries.items()}
+
+
+# ---------------------------------------------------------------- one sample
+def test_caps_are_kept_in_the_order_of_the_motions() -> None:
+    spec = SampleSpec("x", {"rz": 1, "ty": 0.2})
+    assert list(spec.caps.items()) == [("ty", 0.2), ("rz", 1.0)]
+    assert spec.compliant == ("ty", "rz")
+    assert spec.run_settings()["optimise.se_constraints"] == [0.05, 0.2, 0.05, 0.05, 0.05, 1.0]
+
+
+@pytest.mark.parametrize(("n", "elements"), [(16, 1.6), (32, 3.2), (40, 4.0)])
+def test_filter_radius_keeps_its_physical_size(n: int, elements: float) -> None:
+    assert SampleSpec("x", {"tz": 0.05}, n=n).run_settings()["mesh.filter_radius"] == elements
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"sample_id": "has.dot"},
+        {"sample_id": "../x"},
+        {"sample_id": "logs"},
+        {"caps": {}},
+        {"caps": {"tw": 0.1}},
+        {"caps": dict.fromkeys(sample_spec.MOTIONS, 0.1)},
+        {"caps": {"tz": 0}},
+        {"caps": {"tz": 1.5}},
+        {"caps": {"tz": float("nan")}},
+        {"caps": {"tz": True}},
+        {"n": 1},
+        {"n": 32.0},
+        {"cycles": 0},
+        {"regime": "nonlinear"},
+        {"initial_design": "sphere"},
+        {"initial_design": "random"},
+        {"seed": 3},
+        {"cutoff": 1.0},
+        {"overrides": {"ramp_dt0": 1.0}},
+        {"overrides": {"mesh.n": 16}},
+        {"overrides": {"optimise.n_cycles": 5}},
+    ],
+    ids=str,
+)
+def test_bad_specs_are_refused(fields: dict[str, Any]) -> None:
+    with pytest.raises(SpecError):
+        SampleSpec(**{"sample_id": "x", "caps": {"tz": 0.05}, **fields})
+
+
+def test_json_round_trip() -> None:
+    spec = SampleSpec(
+        "x", {"tx": 0.1}, initial_design="random", seed=7, cutoff=0.45, overrides={"solver.ramp_dt0": 1.0}, note="n"
+    )
+    data = json.loads(json.dumps(spec.to_dict()))
+    assert SampleSpec.from_dict(data) == spec
+    assert "regime" not in data  # defaults are left out
+    with pytest.raises(SpecError, match="unknown field"):
+        SampleSpec.from_dict({**data, "mesh_size": 4})
+    with pytest.raises(SpecError, match="missing field"):
+        SampleSpec.from_dict({"sample_id": "x"})
+
+
+@pytest.mark.parametrize("spec", COMMITTED)
+def test_run_file_states_the_settings(spec: SampleSpec) -> None:
+    yaml = pytest.importorskip("yaml")
+    assert flat(yaml.safe_load(spec.run_file())) == spec.run_settings()
+
+
+def test_small_numbers_survive_yaml() -> None:
+    yaml = pytest.importorskip("yaml")
+    spec = SampleSpec("x", {"tz": 0.05}, overrides={"solver.linear_rtol": 1e-06, "solver.newton_rtol": 2.5e-07})
+    assert yaml.safe_load(spec.run_file())["solver"] == {"linear_rtol": 1e-06, "newton_rtol": 2.5e-07}
+
+
+def test_b1_asks_for_the_settings_of_the_timing_run() -> None:
+    """`runs/t01/A4.yaml` is the resolved run file of the run that B1 repeats."""
+    yaml = pytest.importorskip("yaml")
+    reference = flat(yaml.safe_load((TOOLS / "runs" / "t01" / "A4.yaml").read_text(encoding="utf-8")))
+    b1 = load_batch(TOOLS / "specs" / "t02.json").samples[0]
+    assert {key: reference[key] for key in b1.run_settings()} == b1.run_settings()
+
+
+# ---------------------------------------------------------------- against flexure_to
+@pytest.mark.parametrize("spec", COMMITTED)
+def test_run_file_passes_the_check_of_flexure_to(spec: SampleSpec, to_fixtures: Path, tmp_path: Path) -> None:
+    write_sample(spec, tmp_path)
+    result = clone_python(to_fixtures, "-m", "flexure_to.cli", "check", str(tmp_path / "input.yaml"))
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_b1_resolves_to_the_timing_run(to_fixtures: Path, tmp_path: Path) -> None:
+    b1 = load_batch(TOOLS / "specs" / "t02.json").samples[0]
+    write_sample(b1, tmp_path)
+    code = (
+        "import json, sys; from flexure_to import params; "
+        "print(json.dumps([params.resolve(path)[1] for path in sys.argv[1:]], default=list, sort_keys=True))"
+    )
+    result = clone_python(to_fixtures, "-c", code, str(tmp_path / "input.yaml"), str(TOOLS / "runs" / "t01" / "A4.yaml"))
+    assert result.returncode == 0, result.stderr
+    ours, reference = json.loads(result.stdout)
+    assert ours == reference
+
+
+# ---------------------------------------------------------------- batches
+X: dict[str, Any] = {"sample_id": "x", "caps": {"tz": 0.05}}
+Y: dict[str, Any] = {"sample_id": "y", "caps": {"rx": 0.1}}
+
+
+def batch_file(folder: Path, **changes: Any) -> Path:
+    path = folder / "batch.json"
+    path.write_text(json.dumps({"batch": "b", "samples": [X, Y], **changes}), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"batch": "a/b"}, "batch must be"),
+        ({"samples": []}, "no samples"),
+        ({"samples": [X, X]}, "given twice"),
+        ({"samples": [X, {**Y, "ranks": 8}]}, "same ranks"),
+        ({"time_limit": "4h"}, "time_limit"),
+        ({"mem_per_rank": "6 GB"}, "mem_per_rank"),
+        ({"max_running": 0}, "max_running"),
+        ({"reevaluate": ["z"]}, "unknown sample"),
+        ({"reevaluate": "x"}, "must be a list"),
+        ({"partition": "normal"}, "unknown key"),
+    ],
+)
+def test_bad_batches_are_refused(changes: dict[str, Any], message: str, tmp_path: Path) -> None:
+    with pytest.raises(SpecError, match=message):
+        load_batch(batch_file(tmp_path, **changes))
+
+
+def test_time_limit_in_seconds() -> None:
+    assert Batch("b", (SampleSpec(**X),), time_limit="01:02:03").time_limit_s == 3723  # noqa: PLR2004
+
+
+def test_a_changed_request_under_the_same_id_is_refused(tmp_path: Path) -> None:
+    folder = tmp_path / "x"
+    spec = SampleSpec(**X)
+    assert write_sample(spec, folder) == "new"
+    assert load_spec(folder / "spec.json") == spec
+    assert write_sample(SampleSpec(**X, note="another note"), folder) == "unchanged"
+    with pytest.raises(SpecError, match="different request"):
+        write_sample(SampleSpec("x", {"tz": 0.06}), folder)
+    assert load_spec(folder / "spec.json") == spec
+
+
+def test_commands_need_only_the_standard_library(tmp_path: Path) -> None:
+    """The submit script runs this module with the bare Python of a login node."""
+
+    def run(*args: str) -> "subprocess.CompletedProcess[str]":
+        # -S leaves out the installed packages.
+        command = [sys.executable, "-S", "-B", "-m", "dataset.sample_spec", *args]
+        return subprocess.run(command, cwd=TOOLS, capture_output=True, text=True, check=False)
+
+    batch, root = str(batch_file(tmp_path, reevaluate=["y"], max_running=2)), tmp_path / "root"
+    assert dict(line.split("\t") for line in run("info", batch).stdout.splitlines()) == {
+        "batch": "b",
+        "ranks": "16",
+        "time_limit": "04:00:00",
+        "time_limit_s": "14400",
+        "mem_per_rank": "6G",
+        "max_running": "2",
+        "reevaluate": "y",
+    }
+    assert run("list", batch).stdout.splitlines() == ["x\t0.5", "y\t0.5"]
+    assert run("verify", batch, str(root)).returncode == 0
+    assert run("write", batch, str(root), "y").stdout.splitlines() == ["y\tnew"]
+    assert [p.name for p in root.iterdir()] == ["y"]
+    changed = run("verify", str(batch_file(tmp_path, samples=[{**Y, "caps": {"rx": 0.2}}])), str(root))
+    assert changed.returncode == 2  # noqa: PLR2004
+    assert "different request" in changed.stderr

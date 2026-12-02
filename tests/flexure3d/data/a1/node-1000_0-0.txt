@@ -1,0 +1,4 @@
+start 0 of job 1000_0
+host node
+SLURM_NTASKS=8
+Model name:                              AMD EPYC 7742 64-Core Processor

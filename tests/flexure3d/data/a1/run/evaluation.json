@@ -1,0 +1,212 @@
+{
+ "kind": "printed-fea",
+ "meta": {
+  "run_dir": ".",
+  "snapshot": "cycle_080.npz",
+  "run_file": "run.yaml",
+  "cycle": 80,
+  "key": "rho_grid",
+  "beta": 16.0,
+  "cutoff": 0.5,
+  "rho_floor": 0.001,
+  "geometry": "export",
+  "n": 16,
+  "compliant_dofs": [
+   "tz"
+  ],
+  "doc": [
+   "tx",
+   "ty",
+   "rx",
+   "ry",
+   "rz"
+  ],
+  "config_source": "summary.json",
+  "W0_source": "w0_grid.json at this cycle's loads",
+  "field_solver": {
+   "continuum": {
+    "linear_rtol": 1e-08,
+    "linear_max_it": 300
+   },
+   "export": {
+    "linear_rtol": 1e-06,
+    "linear_max_it": 1000
+   }
+  },
+  "load_ramp": "adaptive",
+  "regime": "linear",
+  "geometric_nonlinear": false,
+  "material_nonlinear": false,
+  "wall_s": 27.505234956741333
+ },
+ "fields": {
+  "continuum": {
+   "alpha": {
+    "tx": 0.47043362682332585,
+    "ty": 0.46919991184460436,
+    "tz": 0.05063051571151083,
+    "rx": 0.1160456626240248,
+    "ry": 0.10862878329644385,
+    "rz": 0.7945516943964588
+   },
+   "complete": true,
+   "rho_mean": 0.7738501459554767,
+   "solid_fraction": 0.7783203125,
+   "loads": {
+    "tx": 2.0,
+    "ty": 2.0,
+    "tz": 2.0,
+    "rx": 0.1,
+    "ry": 0.1,
+    "rz": 0.1
+   },
+   "failures": {}
+  },
+  "export": {
+   "alpha": {
+    "tx": 0.40963665962988416,
+    "ty": 0.4006449772157649,
+    "tz": 0.09595886867679591,
+    "rx": 0.17746021088462996,
+    "ry": 0.19489134663148663,
+    "rz": 0.6264900775888067
+   },
+   "complete": true,
+   "rho_mean": 0.787566162109375,
+   "solid_fraction": 0.787353515625,
+   "loads": {
+    "tx": 2.0,
+    "ty": 2.0,
+    "tz": 2.0,
+    "rx": 0.1,
+    "ry": 0.1,
+    "rz": 0.1
+   },
+   "failures": {}
+  }
+ },
+ "delta": {
+  "export": {
+   "sel_rel": -0.5127048764496954,
+   "sel_reason": null,
+   "solid_fraction": 0.009033203125,
+   "alpha": {
+    "tx": -0.06079696719344169,
+    "ty": -0.06855493462883944,
+    "tz": 0.04532835296528508,
+    "rx": 0.06141454826060516,
+    "ry": 0.08626256333504279,
+    "rz": -0.16806161680765208
+   },
+   "K_rel": {
+    "tx": -0.12923601487415426,
+    "ty": -0.14611028880914267,
+    "tz": 0.8952773308406117,
+    "rx": 0.5292274340281165,
+    "ry": 0.7941041105066557,
+    "rz": -0.21151753623193958
+   },
+   "W_rel": {
+    "tx": -0.12923601487415426,
+    "ty": -0.14611028880914267,
+    "tz": 0.8952773308406117,
+    "rx": 0.5292274340281165,
+    "ry": 0.7941041105066555,
+    "rz": -0.2115175362319397
+   },
+   "F_rel": {
+    "tx": -0.12923316586019717,
+    "ty": -0.14610856766110925,
+    "tz": 0.8952735779809919,
+    "rx": 0.5292283113573992,
+    "ry": 0.7941041558797786,
+    "rz": -0.21151823845481965
+   },
+   "complete": true,
+   "incomplete_motions": [],
+   "F_span": {
+    "continuum": {
+     "tx": 0.875,
+     "ty": 0.875,
+     "tz": 0.875,
+     "rx": 0.043750000000000004,
+     "ry": 0.043750000000000004,
+     "rz": 0.043750000000000004
+    },
+    "printed": {
+     "tx": 0.875,
+     "ty": 0.875,
+     "tz": 0.875,
+     "rx": 0.043750000000000004,
+     "ry": 0.043750000000000004,
+     "rz": 0.043750000000000004
+    }
+   },
+   "force_comparable": {
+    "tx": true,
+    "ty": true,
+    "tz": true,
+    "rx": true,
+    "ry": true,
+    "rz": true
+   }
+  }
+ },
+ "gate": {
+  "ok": true,
+  "checks": {
+   "connectivity": {
+    "ok": true,
+    "value": "components=1 spanning=1 fixed_only=0 moved_only=0 neither=0",
+    "threshold": "every component joins the fixed and the moved face"
+   },
+   "enclosed_void": {
+    "ok": true,
+    "value": "count=0 largest=0.000",
+    "threshold": "< 0.50 of domain"
+   },
+   "solid_fraction": {
+    "ok": true,
+    "value": "0.7874",
+    "threshold": "< 0.95"
+   },
+   "min_feature": {
+    "ok": true,
+    "value": "5.000 mm (min 5.000)",
+    "threshold": ">= 5.000 mm (max(2h, 2x0.40))",
+    "discriminating": false,
+    "note": "the floor is at or below 2h, the thinnest member this mesh can represent, so this check cannot fail at this resolution"
+   },
+   "surface_integrity": {
+    "ok": true,
+    "value": "watertight=True shells=1 bad_edges=0",
+    "threshold": "closed 2-manifold (every edge in two faces)"
+   }
+  },
+  "numbers": {
+   "components_6": 1,
+   "components_26": 1,
+   "components_spanning": 1,
+   "components_stranded": 0,
+   "enclosed_void_count": 0,
+   "largest_enclosed_void_fraction": 0.0,
+   "solid_fraction": 0.787353515625,
+   "min_feature_mm": 5.0,
+   "min_feature_min_mm": 5.0,
+   "print_floor_mm": 5.0,
+   "mesh_non_manifold_edges": 0,
+   "mesh_components": 1,
+   "dropped_cells": 0
+  },
+  "failures": [],
+  "warnings": [
+   "diagonal-only contacts repaired by adding 37 cell(s)"
+  ]
+ },
+ "continuum_vs_history": {
+  "cycle": 80,
+  "worst_rel": 6.184123102492833e-08,
+  "ok": true
+ },
+ "complete": true
+}
