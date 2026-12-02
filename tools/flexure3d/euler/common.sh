@@ -34,14 +34,26 @@ fx_load_env() {
   done
 }
 
+# fx_batch_root NAME: set ROOT and STORE, the folders of a batch below
+# $FLEXURE_SCRATCH and $FLEXURE_STORE. Call it after fx_load_env.
+fx_batch_root() {
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || fx_die "'$1' is not a batch name. Give the name from the batch file, for example t02."
+  # shellcheck disable=SC2034 # used by the sourcing script
+  ROOT="$FLEXURE_SCRATCH/$1"
+  # shellcheck disable=SC2034
+  STORE="$FLEXURE_STORE/$1"
+}
+
 # fx_read_jobs FILE: fill the arrays J_ID, J_JOB, J_RUNDIR from jobs.tsv
 # (columns: submitted_utc id job_id ranks mem_per_cpu time_limit cutoffs run_dir).
+# Every array task has its own line, with its job id in the form 123_4. A sample
+# that was submitted again has several lines with the same id and folder.
 fx_read_jobs() {
   local file="$1" submitted id job dir
   J_ID=()
   J_JOB=()
   J_RUNDIR=()
-  [[ -f "$file" ]] || fx_die "$file not found: no job has been submitted with submit_t01.sh yet"
+  [[ -f "$file" ]] || fx_die "$file not found: nothing has been submitted for this batch yet"
   while IFS=$'\t' read -r submitted id job _ _ _ _ dir; do
     if [[ "$submitted" == submitted_utc || -z "$submitted" ]]; then
       continue
@@ -67,13 +79,16 @@ fx_sacct_fields() {
 }
 
 # fx_queued JOBID...: print the given job ids that are still in the queue.
+# Returns 1 if the queue cannot be read. "Not in the queue" must never be a
+# guess: two jobs would then work in the same folder.
 fx_queued() {
-  local ids=" $* "
-  { squeue -h -u "$(id -un)" -o '%A' 2>/dev/null || true; } | while read -r j; do
-    # The leading digits are the job id (an array task prints as 123_4).
-    if [[ "$j" =~ ^([0-9]+) && "$ids" == *" ${BASH_REMATCH[1]} "* ]]; then
-      printf '%s\n' "${BASH_REMATCH[1]}"
+  local ids=" $* " queue j
+  # -r prints every array task on a line of its own, as 123_4.
+  queue="$(squeue -h -r -u "$(id -un)" -o '%i')" || return 1
+  while read -r j; do
+    if [[ -n "$j" && "$ids" == *" $j "* ]]; then
+      printf '%s\n' "$j"
     fi
-  done
+  done <<<"$queue"
   return 0
 }

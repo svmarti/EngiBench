@@ -2,8 +2,9 @@
 # Part B of task T01 as one Slurm batch job: can EngiBench's container runner
 # (engibench/utils/container.py, Apptainer runtime) launch flexure_to?
 #
-# submit_t01.sh spike submits this file with the job size on the sbatch
-# command line; do not submit it by hand. The job
+# In T01, submit_t01.sh submitted this file with the job size on the sbatch
+# command line (commit 3d1b91e; that script has since become submit_batch.sh,
+# which does not submit the spike). The job
 #   1. links firedrake_2026.4.2.sif to $FIREDRAKE_SIF in its folder, the file
 #      name the runner looks for (env.md rule 9);
 #   2. records the host side: Apptainer version and settings, the image's run
@@ -13,7 +14,7 @@
 #      (spike_results.json, spike_summary.txt, attempts/).
 # It is not resumable, so it is not requeued.
 #
-# Environment (set by submit_t01.sh):
+# Environment:
 #   FX_RUN_DIR   the job's folder inside $FLEXURE_SCRATCH
 #   FX_RANKS     ranks for the mpiexec attempts
 #   FIREDRAKE_SIF, FLEXURE_TO_FIXTURES_DIR, FLEXURE_ENGIBENCH_DIR, FLEXURE_SCRATCH
@@ -39,7 +40,7 @@ die() {
 }
 
 for var in FX_RUN_DIR FX_RANKS FIREDRAKE_SIF FLEXURE_TO_FIXTURES_DIR FLEXURE_ENGIBENCH_DIR FLEXURE_SCRATCH; do
-  [[ -n "${!var:-}" ]] || die "$var is not set. Submit this job with submit_t01.sh spike."
+  [[ -n "${!var:-}" ]] || die "$var is not set; see the header of this file."
 done
 [[ "$FX_RANKS" =~ ^[1-9][0-9]*$ ]] || die "FX_RANKS must be a positive integer, got '$FX_RANKS'"
 [[ -d "$FX_RUN_DIR" ]] || die "$FX_RUN_DIR does not exist"
