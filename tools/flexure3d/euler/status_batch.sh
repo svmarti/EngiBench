@@ -5,13 +5,14 @@
 # still in the queue its state, pending reason, partition, expected start, time
 # used and node; the scheduler's accounting line for every task; for every
 # sample how many cycles it has and how its latest start ended (outcome.txt);
+# how many rows are in the store and how many CPU-hours the batch has used so far;
 # and how many of your jobs and cores are running and pending in total.
 # Read-only apart from the log file.
 #
 # Usage (on a login node, takes seconds):
 #   bash tools/flexure3d/euler/status_batch.sh [--env FILE] BATCH
 #
-# BATCH is the name in the batch file, for example t02.
+# BATCH is the name in the batch file, for example t03.
 #
 # Options:
 #   --env FILE  environment file (default: $FLEXURE_ENV_FILE if set, else
@@ -58,7 +59,7 @@ while [[ $# -gt 0 ]]; do
 done
 [[ -n "$BATCH" ]] || {
   usage >&2
-  fx_die "give a batch name, for example t02"
+  fx_die "give a batch name, for example t03"
 }
 
 fx_load_env "$ENV_FILE" FLEXURE_SCRATCH FLEXURE_STORE
@@ -83,7 +84,7 @@ samples() {
 }
 
 block() {
-  local fields id dir cycles outcome row
+  local fields id dir cycles outcome row n=0 rows=0
   printf '=== %s  status_batch.sh %s, %d task(s) in jobs.tsv\n' "$(fx_now)" "$BATCH" "${#J_JOB[@]}"
   printf -- '-- queue: tasks of this batch still in the queue\n'
   printf 'JOBID|NAME|STATE|REASON|PARTITION|SUBMIT|START_OR_EXPECTED|TIME_USED|TIME_LIMIT|CPUS|NODES|NODELIST\n'
@@ -104,7 +105,11 @@ block() {
     else
       cycles="$({ find "$dir/run" -maxdepth 1 -name 'cycle_*.npz' 2>/dev/null || true; } | wc -l)"
       row="no"
-      [[ ! -s "$STORE/$id/row.json" ]] || row="yes"
+      n=$((n + 1))
+      if [[ -s "$STORE/$id/row.json" ]]; then
+        row="yes"
+        rows=$((rows + 1))
+      fi
       outcome="$dir/outcome.txt"
     fi
     if [[ -f "$outcome" ]]; then
@@ -112,8 +117,11 @@ block() {
     else
       outcome="not started"
     fi
-    printf '%-14s %3s cycles  row %-3s  %s\n' "$id" "$cycles" "$row" "$outcome"
+    printf '%-18s %3s cycles  row %-3s  %s\n' "$id" "$cycles" "$row" "$outcome"
   done < <(samples)
+  printf -- '-- batch so far\n'
+  { sacct -X -n -P --duplicates -j "$JOBLIST" --format=CPUTimeRAW 2>/dev/null || true; } |
+    awk -v rows="$rows" -v n="$n" '{ s += $1 } END { printf "rows in the store: %d of %d submitted sample(s); CPU-hours used: %.1f\n", rows, n, s / 3600 }'
   printf -- '-- all my jobs: running / pending\n'
   { squeue -h -r -u "$ME" -t RUNNING -o '%C' 2>/dev/null || true; } | awk '{ n++; c += $1 } END { printf "running: %d job(s), %d core(s)\n", n, c }'
   { squeue -h -r -u "$ME" -t PENDING -o '%C %r' 2>/dev/null || true; } |

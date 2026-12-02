@@ -5,14 +5,27 @@ Input is a sample folder as `flexure_job.sh` leaves it:
     spec.json                the request (sample_spec.SampleSpec)
     run/                     flexure_to's run folder: summary.json, history.csv,
                              the cycle_NNN.npz snapshots and evaluation.json
+    plain/                   the solve of the discrete design as a plain 0/1 field
+                             (reevaluate.py): the design and evaluation.json
     steps.tsv                one line per job step: seconds and exit code
     node-*.txt               node and CPU type, one file per start of the job
     container-*.txt          versions inside the container, likewise
-    submit.txt               what was submitted: commits and image
+    submit*.txt              what was submitted: commits and image
     sacct.txt                the scheduler's accounting (optional)
 
 Output is `row.npz` with the two designs and `row.json` with everything else;
 `ROW_FIELDS` lists the fields. `load_row` reads both back.
+
+A row holds three responses (`RESPONSES`), each with the six alphas and the six
+stiffnesses:
+
+    continuous   the continuous density
+    discrete     the discrete design as a plain 0/1 field. This is the dataset's
+                 discrete response. It comes from plain/, and without a complete
+                 solve there the row is still written, with empty columns and
+                 `discrete_solve_complete` false
+    export       flexure_to's own value for the discrete design, in which the empty
+                 cells have the density `density_floor_export`
 
 A row is refused (`RowError`) when the files contradict each other: when the
 run did not use the requested settings or ranks, when the evaluated density is
@@ -45,10 +58,13 @@ from typing import Any, TYPE_CHECKING
 
 import numpy as np
 
+from .sample_spec import as_floats
 from .sample_spec import load_spec
 from .sample_spec import MOTIONS
 from .sample_spec import SampleSpec
 from .sample_spec import SpecError
+from .sample_spec import TRANSFORMS
+from .symmetry import self_correlation
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
@@ -58,27 +74,33 @@ if TYPE_CHECKING:
 NEAR_CUTOFF = 0.1
 """Cells whose density lies within this distance of the cutoff count as near it."""
 
-CAP_RTOL = 1e-3
+CAP_RTOL = 0.05
 """A cap counts as met up to this relative excess.
 
-The optimiser ends on the cap, slightly above or below it; without a tolerance
-the flag would report the sign of that rounding.
+The optimiser oscillates around the cap until the last cycle, by up to 4.5 % in
+the runs seen so far. `cap_excess_*` holds the excess itself.
 """
+
+PLAIN_DIR = "plain"
+"""Folder in a sample folder with the solve of the discrete design as a plain field."""
+DESIGN_FILE = "design_discrete.npz"
+"""The design that such a solve reads; the array is called rho_grid, as in a snapshot."""
+
+RESPONSES = ("continuous", "discrete", "export")
 
 _CONSISTENCY_TOL = 1e-9
 
 ROW_ARRAYS = ("design_continuous", "design_discrete")
 """The two designs, both of shape `(n, n, n)` with axis 0 = z, 1 = y, 2 = x.
 
-That is the order of flexure_to's `rho_grid`. `design_discrete` holds only 0 and 1.
-The evaluation that gives `alpha_discrete_*` raises its empty cells to the run's
-`optimise.x_min` (0.001 by default). Solving the stored field without that floor
-gives other alphas, most of all for compliant motions.
+That is the order of flexure_to's `rho_grid`. `design_discrete` holds only 0 and 1:
+the cells that flexure_to's exporter keeps of the continuous design.
 """
 
 ROW_FIELDS: dict[str, str] = {
     # Request
     "sample_id": "str",
+    "request_id": "str",
     **{f"compliant_{m}": "bool" for m in MOTIONS},
     **{f"cap_{m}": "float" for m in MOTIONS},
     "n": "int",
@@ -88,16 +110,17 @@ ROW_FIELDS: dict[str, str] = {
     "seed": "int?",
     "cutoff": "float",
     "solver_overrides": "str",
+    "resolved_settings": "str",
     # Responses
-    **{f"alpha_continuous_{m}": "float" for m in MOTIONS},
-    **{f"alpha_discrete_{m}": "float" for m in MOTIONS},
+    **{f"{quantity}_{r}_{m}": "float" for r in RESPONSES for quantity in ("alpha", "K") for m in MOTIONS},
+    **{f"density_floor_{r}": "float" for r in RESPONSES},
     # Quality
     "cycles_done": "int",
     "stop_reason": "str",
     "converged": "bool",
     "g_max": "float",
-    **{f"cap_met_continuous_{m}": "bool?" for m in MOTIONS},
-    **{f"cap_met_discrete_{m}": "bool?" for m in MOTIONS},
+    **{f"cap_met_{r}_{m}": "bool?" for r in RESPONSES for m in MOTIONS},
+    **{f"cap_excess_{r}_{m}": "float" for r in RESPONSES for m in MOTIONS},
     "load_reductions": "int",
     "rescue_attempts": "int",
     "grey_fraction": "float",
@@ -105,6 +128,7 @@ ROW_FIELDS: dict[str, str] = {
     "alpha_max_rel_diff": "float",
     "history_check_ok": "bool?",
     "evaluation_complete": "bool",
+    "discrete_solve_complete": "bool",
     "gate_ok": "bool",
     "gate_failed_checks": "list",
     "gate_warnings": "list",
@@ -112,6 +136,7 @@ ROW_FIELDS: dict[str, str] = {
     "rho_mean_continuous": "float",
     "solid_fraction_continuous": "float",
     "solid_fraction_discrete": "float",
+    **{f"symmetry_{name}": "float" for name in TRANSFORMS},
     # Provenance
     "flexure_to_version": "str",
     "flexure_to_commit": "str",
@@ -122,6 +147,7 @@ ROW_FIELDS: dict[str, str] = {
     "node_cpu": "str",
     "wall_run_s": "float",
     "wall_evaluation_s": "float",
+    "wall_discrete_solve_s": "float",
     "cpu_hours": "float",
     "cpu_hours_source": "str",
     "timestamp_utc": "str",
@@ -132,15 +158,28 @@ A trailing `?` marks a field that may be missing (None): `seed` without a random
 start, `cap_met_*` of a motion that is not compliant or has no alpha, and
 `history_check_ok` when the evaluation has no such check. A missing float is NaN
 (null in `row.json`): `cap_*` of a motion that is not compliant, and the alphas
-of motions whose solve failed.
+and stiffnesses of motions whose solve failed.
 
 Fields whose meaning is not obvious from the name:
+  - `request_id`: hash of the request without the sample's name
+    (`SampleSpec.request_id`). Rows that share it are repeats of one request;
+  - `resolved_settings`: every flexure_to setting the run used, as JSON;
+  - `alpha_*`: strain energy of the design over that of the solid cube;
+  - `K_*`: stiffness, 2 W / load^2, in N/mm for tx, ty, tz and N mm/rad for rx,
+    ry, rz;
+  - `density_floor_*`: the density that the empty cells were raised to in the
+    solve of this response;
+  - `cap_excess_*`: alpha / cap - 1 of a compliant motion;
   - `g_max`: largest excess of a capped alpha over its cap in the last cycle,
     as flexure_to recorded it; negative when every cap is met;
   - `grey_fraction`: cells with 0.2 < density < 0.8;
   - `alpha_max_rel_diff`: largest |discrete - continuous| / continuous over the
     six motions, NaN if a motion has no alpha;
   - `history_check_ok`: the evaluation reproduced the alphas of the last cycle;
+  - `evaluation_complete`: the continuous and the export response have all six
+    motions; `discrete_solve_complete`: the discrete response has them;
+  - `symmetry_*`: correlation of the continuous design with its image
+    (`symmetry.py`), 1 for a symmetric design;
   - `solid_fraction_continuous`: cells at or above the cutoff, before the
     exporter's repair; `solid_fraction_discrete`: cells the exporter kept;
   - `cpu_hours`: allocated cores times elapsed time of every job that worked on
@@ -162,7 +201,8 @@ class Row:
 
 
 # ---------------------------------------------------------------- reading
-def _read_json(path: Path) -> dict[str, Any]:
+def read_json(path: Path) -> dict[str, Any]:
+    """A file with one JSON object; anything else is a `RowError`."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
@@ -211,7 +251,7 @@ def run_state(run_dir: Path) -> tuple[str, int, str]:
     final files are missing: the run is still going, was killed, or never started).
     """
     try:
-        summary = _read_json(run_dir / "summary.json")
+        summary = read_json(run_dir / "summary.json")
         cycles = int(summary["cycles_done"])
         stopped = str((summary.get("end_state") or {}).get("stopped"))
     except (RowError, KeyError, TypeError, ValueError):
@@ -224,17 +264,6 @@ def run_state(run_dir: Path) -> tuple[str, int, str]:
 
 
 # ---------------------------------------------------------------- checks
-def _plain(value: Any) -> Any:
-    """A setting with tuples as lists and whole numbers as floats, for comparison."""
-    if isinstance(value, list | tuple):
-        return [_plain(item) for item in value]
-    if isinstance(value, dict):
-        return {key: _plain(item) for key, item in value.items()}
-    if isinstance(value, int) and not isinstance(value, bool):
-        return float(value)
-    return value
-
-
 def _check_request(spec: SampleSpec, summary: dict[str, Any]) -> None:
     """The run must have used every setting the spec asks for."""
     settings = summary.get("settings")
@@ -243,7 +272,7 @@ def _check_request(spec: SampleSpec, summary: dict[str, Any]) -> None:
     wrong = [
         f"{key}: requested {value!r}, ran {settings.get(key)!r}"
         for key, value in spec.run_settings().items()
-        if _plain(settings.get(key)) != _plain(value)
+        if as_floats(settings.get(key)) != as_floats(value)
     ]
     if wrong:
         raise RowError("the run did not use the requested settings: " + "; ".join(wrong))
@@ -279,20 +308,34 @@ def _evaluated_density(run_dir: Path, summary: dict[str, Any], evaluation: dict[
     return rho
 
 
-def _close(name: str, stored: float, evaluated: Any) -> None:
-    if not abs(stored - _float(evaluated)) <= _CONSISTENCY_TOL:
-        raise RowError(f"{name} of the stored design is {stored!r}, but the evaluation solved one with {evaluated!r}")
-
-
 def _flexure_to_export_mask(rho: npt.NDArray[Any], cutoff: float) -> npt.NDArray[Any]:
     """The cells flexure_to's exporter keeps, in the layout of the saved density."""
     return importlib.import_module("flexure_to.evaluate").export_mask(rho, cutoff)
+
+
+def evaluated_designs(
+    run_dir: Path,
+    spec: SampleSpec,
+    export_mask: Callable[[npt.NDArray[Any], float], npt.NDArray[Any]] = _flexure_to_export_mask,
+) -> tuple[npt.NDArray[Any], npt.NDArray[Any]]:
+    """The continuous design that the evaluation solved, and the discrete one made from it."""
+    rho = _evaluated_density(run_dir, read_json(run_dir / "summary.json"), read_json(run_dir / "evaluation.json"), spec)
+    solid = np.asarray(export_mask(rho, spec.cutoff))
+    if solid.shape != rho.shape or not np.isin(solid, (0, 1)).all():
+        raise RowError(f"the discrete design has shape {solid.shape} or values other than 0 and 1")
+    return rho, solid
+
+
+def _close(name: str, stored: float, evaluated: Any) -> None:
+    if not abs(stored - _float(evaluated)) <= _CONSISTENCY_TOL:
+        raise RowError(f"{name} of the stored design is {stored!r}, but the evaluation solved one with {evaluated!r}")
 
 
 # ---------------------------------------------------------------- field groups
 def _request_fields(spec: SampleSpec) -> dict[str, Any]:
     return {
         "sample_id": spec.sample_id,
+        "request_id": spec.request_id,
         **{f"compliant_{m}": m in spec.caps for m in MOTIONS},
         **{f"cap_{m}": spec.caps.get(m, math.nan) for m in MOTIONS},
         "n": spec.n,
@@ -311,16 +354,64 @@ def _cap_met(alpha: float, cap: float | None) -> bool | None:
     return alpha <= cap * (1.0 + CAP_RTOL)
 
 
-def _response_fields(spec: SampleSpec, evaluation: dict[str, Any]) -> dict[str, Any]:
-    out: dict[str, Any] = {}
+def plain_entry(folder: Path, design: npt.NDArray[Any], cutoff: float, loads: Any) -> dict[str, Any] | None:
+    """The response of a discrete design solved as a plain 0/1 field, None without a report.
+
+    flexure_to calls it the "continuum" entry: the field as it is, without the
+    density floor of its "export" entry. `folder` was written by `reevaluate.py`.
+    The report must belong to `design` and to the same loads.
+    """
+    if not (folder / "evaluation.json").is_file():
+        return None
+    report = read_json(folder / "evaluation.json")
+    meta = report.get("meta") or {}
+    expected = {"snapshot": DESIGN_FILE, "key": "rho_grid", "cutoff": cutoff, "n": design.shape[0]}
+    wrong = [f"{name}: expected {v!r}, found {meta.get(name)!r}" for name, v in expected.items() if meta.get(name) != v]
+    if wrong:
+        raise RowError(f"{folder.name}/evaluation.json is not the solve of the stored design: " + "; ".join(wrong))
+    try:
+        with np.load(folder / DESIGN_FILE, allow_pickle=False) as data:
+            solved = np.asarray(data["rho_grid"])
+    except (OSError, ValueError, KeyError) as exc:
+        raise RowError(f"cannot read {folder.name}/{DESIGN_FILE}: {exc}") from exc
+    entry = (report.get("fields") or {}).get("continuum")
+    if not isinstance(entry, dict) or not isinstance(entry.get("alpha"), dict):
+        raise RowError(f"{folder.name}/evaluation.json has no alphas")
+    if not np.array_equal(solved, design):
+        raise RowError(f"{folder.name}/{DESIGN_FILE} is not the stored discrete design")
+    if entry.get("loads") != loads:
+        raise RowError(f"{folder.name}/evaluation.json used the loads {entry.get('loads')}, the evaluation {loads}")
+    return entry
+
+
+def is_complete(entry: dict[str, Any] | None) -> bool:
+    """Whether a solve gave all six alphas."""
+    return entry is not None and all(math.isfinite(_float(entry["alpha"].get(m))) for m in MOTIONS)
+
+
+def _response_fields(spec: SampleSpec, evaluation: dict[str, Any], plain: dict[str, Any] | None) -> dict[str, Any]:
+    fields = evaluation.get("fields") or {}
+    entries = {"continuous": fields.get("continuum"), "discrete": plain, "export": fields.get("export")}
+    for response in ("continuous", "export"):
+        if not isinstance((entries[response] or {}).get("alpha"), dict):
+            raise RowError(f"evaluation.json has no alphas for the {response} design")
+    complete = is_complete(plain)
+    if not complete:  # all six or none, so that a part of them is not taken for the response
+        entries["discrete"] = None
+
+    out: dict[str, Any] = {"discrete_solve_complete": complete}
     alphas = {}
-    for design, entry in (("continuous", "continuum"), ("discrete", "export")):
-        values = (evaluation.get("fields") or {}).get(entry, {}).get("alpha")
-        if not isinstance(values, dict):
-            raise RowError(f"evaluation.json has no alphas for {entry!r}")
-        alphas[design] = {m: _float(values.get(m)) for m in MOTIONS}
-        out.update({f"alpha_{design}_{m}": alphas[design][m] for m in MOTIONS})
-        out.update({f"cap_met_{design}_{m}": _cap_met(alphas[design][m], spec.caps.get(m)) for m in MOTIONS})
+    for response in RESPONSES:
+        entry = entries[response] or {}
+        alpha, stiffness = entry.get("alpha") or {}, entry.get("K") or {}
+        alphas[response] = {m: _float(alpha.get(m)) for m in MOTIONS}
+        for m, value in alphas[response].items():
+            out[f"alpha_{response}_{m}"] = value
+            out[f"K_{response}_{m}"] = _float(stiffness.get(m))
+            out[f"cap_met_{response}_{m}"] = _cap_met(value, spec.caps.get(m))
+            out[f"cap_excess_{response}_{m}"] = value / spec.caps[m] - 1.0 if m in spec.caps else math.nan
+        out[f"density_floor_{response}"] = 0.0
+    out["density_floor_export"] = _float((evaluation.get("meta") or {}).get("rho_floor"))
     differences = [abs(alphas["discrete"][m] - alphas["continuous"][m]) / alphas["continuous"][m] for m in MOTIONS]
     out["alpha_max_rel_diff"] = math.nan if any(math.isnan(d) for d in differences) else max(differences)
     return out
@@ -356,6 +447,7 @@ def _quality_fields(
         "gate_failed_checks": [name for name, check in gate["checks"].items() if not check["ok"]],
         "gate_warnings": [str(text) for text in gate["warnings"]],
         "min_feature_mm": _float(gate["numbers"].get("min_feature_mm")),
+        **{f"symmetry_{name}": self_correlation(rho, name) for name in TRANSFORMS},
         "rho_mean_continuous": float(rho.mean()),
         "solid_fraction_continuous": _float(fields["continuum"]["solid_fraction"]),
         "solid_fraction_discrete": _float(fields["export"]["solid_fraction"]),
@@ -395,7 +487,7 @@ def _sacct_cpu_seconds(path: Path) -> float | None:
 def _provenance_fields(sample_dir: Path, spec: SampleSpec, summary: dict[str, Any]) -> dict[str, Any]:
     nodes = _texts(sample_dir, "node-*.txt")
     containers = _texts(sample_dir, "container-*.txt")
-    submits = _texts(sample_dir, "submit.txt")
+    submits = _texts(sample_dir, "submit*.txt")
     used_ranks = {
         int(m.group(1)) for text in nodes for m in [re.search(r"^SLURM_NTASKS=(\d+)$", text, flags=re.MULTILINE)] if m
     }
@@ -424,6 +516,7 @@ def _provenance_fields(sample_dir: Path, spec: SampleSpec, summary: dict[str, An
         "node_cpu": _find(r"^Model name:\s*(.+)$", nodes),
         "wall_run_s": seconds.get("run", math.nan),
         "wall_evaluation_s": seconds.get(f"evaluate-{spec.cutoff!r}", math.nan),
+        "wall_discrete_solve_s": seconds.get(f"plain-{spec.cutoff!r}", math.nan),
         "cpu_hours": core_seconds / 3600.0,
         "cpu_hours_source": source,
         "timestamp_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -445,18 +538,17 @@ def assemble_row(
     state, _, stopped = run_state(run_dir)
     if state != "finished":
         raise RowError(f"the run is {state} (stopped by: {stopped}); there is no design to store")
-    summary = _read_json(run_dir / "summary.json")
-    evaluation = _read_json(run_dir / "evaluation.json")
+    summary = read_json(run_dir / "summary.json")
+    evaluation = read_json(run_dir / "evaluation.json")
     _check_request(spec, summary)
-    rho = _evaluated_density(run_dir, summary, evaluation, spec)
-    solid = np.asarray(export_mask(rho, spec.cutoff))
-    if solid.shape != rho.shape or not np.isin(solid, (0, 1)).all():
-        raise RowError(f"the discrete design has shape {solid.shape} or values other than 0 and 1")
+    rho, solid = evaluated_designs(run_dir, spec, export_mask)
 
     try:
+        plain = plain_entry(sample_dir / PLAIN_DIR, solid, spec.cutoff, evaluation["fields"]["export"]["loads"])
         scalars = {
             **_request_fields(spec),
-            **_response_fields(spec, evaluation),
+            "resolved_settings": json.dumps(summary["settings"], sort_keys=True),
+            **_response_fields(spec, evaluation, plain),
             **_quality_fields(summary, _read_history(run_dir / "history.csv"), evaluation, rho, spec.cutoff),
             **_provenance_fields(sample_dir, spec, summary),
         }
@@ -465,7 +557,10 @@ def assemble_row(
         raise RowError(f"a field is missing from the run's files: {exc!r}") from exc
     _close("solid fraction", float(np.mean(rho >= spec.cutoff)), scalars["solid_fraction_continuous"])
     _close("discrete solid fraction", float(solid.mean()), scalars["solid_fraction_discrete"])
-    arrays = {"design_continuous": rho.astype(np.float32), "design_discrete": solid.astype(np.uint8)}
+    arrays: dict[str, npt.NDArray[Any]] = {
+        "design_continuous": rho.astype(np.float32),
+        "design_discrete": solid.astype(np.uint8),
+    }
     return Row(arrays=arrays, scalars={name: scalars[name] for name in ROW_FIELDS})
 
 
@@ -504,7 +599,7 @@ def write_row(row: Row, folder: Path) -> None:
 
 def load_row(folder: Path) -> Row:
     """Read a row written by `write_row`; missing floats come back as NaN."""
-    scalars = _read_json(folder / "row.json")
+    scalars = read_json(folder / "row.json")
     for name, kind in ROW_FIELDS.items():
         if kind == "float" and name in scalars:
             scalars[name] = _float(scalars[name])
@@ -536,6 +631,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(
         f"assemble_row: {s['sample_id']}: {s['cycles_done']}/{s['cycles_requested']} cycles, stopped by {s['stop_reason']}, "
         f"gate {'PASS' if s['gate_ok'] else 'FAIL'}, evaluation {'complete' if s['evaluation_complete'] else 'INCOMPLETE'}, "
+        f"discrete solve {'complete' if s['discrete_solve_complete'] else 'MISSING OR INCOMPLETE'}, "
         f"largest discrete-continuous difference {100 * s['alpha_max_rel_diff']:.1f} %, {s['cpu_hours']:.2f} CPU-hours"
     )
     return 0

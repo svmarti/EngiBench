@@ -9,19 +9,23 @@
 #   2. runs the optimisation (`flexure_to run`), or resumes it;
 #   3. evaluates the last design as a continuous field and as the exporter's
 #      discrete one (`flexure_to evaluate --geometry export`);
-#   4. assembles the row (dataset/assemble_row.py);
-#   5. copies what must be kept to $FLEXURE_STORE: the row, the text files, the
-#      evaluation, to_final.npz and the one evaluated snapshot. The full run
+#   4. solves the discrete design as a plain 0/1 field, without flexure_to's
+#      density floor (dataset/reevaluate.py). If this solve fails, the row is
+#      still written, without the discrete response;
+#   5. assembles the row (dataset/assemble_row.py);
+#   6. copies what must be kept to $FLEXURE_STORE: the row, the text files, the
+#      evaluations, to_final.npz and the one evaluated snapshot. The full run
 #      folder stays on $SCRATCH.
-# With FX_MODE=reeval it solves the stored discrete design of a finished sample
-# once more and compares the alphas (dataset/reevaluate.py).
+# With FX_MODE=reeval it solves symmetric images of the stored discrete design of a
+# finished sample (mirrored, or x and y swapped) and compares their alphas with the
+# predicted ones (dataset/reevaluate.py).
 #
 # Every solve goes through the container's mpiexec with flexure_to's per-rank
 # cache wrapper and node-local JIT caches, as in flexure_to's own batch script.
 #
 # A run is judged by summary.json, not by its exit code: flexure_to exits with
 # status 0 even when its first cycle fails. A run without a recorded cycle gives
-# no row. Both solves have a time limit of their own that ends before the job's,
+# no row. Every solve has a time limit of its own that ends before the job's,
 # because a failing MPI run can hang instead of exiting.
 #
 # Safe to submit again and to requeue (Euler's PreemptMode is REQUEUE). A
@@ -33,13 +37,16 @@
 #
 # Files in the sample folder, besides flexure_to's run/:
 #   outcome.txt               how the latest start ended: one word, a tab, a text
+#   plain/                    the plain solve of the discrete design
+#   reeval/                   the re-evaluation: its own records, and one folder
+#                             per image
 #   job-<job>-<k>.out, .err   log of job <job>, start <k>
 #   steps.tsv                 one line per step: start, end, seconds, exit code
 #   node-*.txt, container-*.txt, sacct.txt, submit.txt
 #
 # Words in outcome.txt: "row" (done), "started" (running, or killed), "run-timeout",
-# "run-incomplete", "zero-cycles", "no-evaluation", "no-row", "not-stored"; for a
-# re-evaluation "reevaluated" or "no-reevaluation".
+# "run-incomplete", "zero-cycles", "no-evaluation", "plain-timeout", "no-row",
+# "not-stored"; for a re-evaluation "reevaluated" or "no-reevaluation".
 #
 # Environment (set by submit_batch.sh):
 #   FX_MODE          sample or reeval
@@ -49,6 +56,7 @@
 #   FX_TASKS         task file: index, sample id, cutoff; separated by tabs
 #   FX_BATCH_DIR     the batch's folder inside $FLEXURE_SCRATCH
 #   FX_STORE_DIR     the batch's folder inside $FLEXURE_STORE
+#   FX_TRANSFORMS    the images a re-evaluation solves, separated by spaces
 #   FX_RANKS         MPI ranks for every solve
 #   FX_TIME_LIMIT_S  the job's time limit in seconds
 #   FIREDRAKE_SIF, FLEXURE_TO_FIXTURES_DIR, FLEXURE_SCRATCH  from the env file
@@ -85,6 +93,7 @@ for var in FX_MODE FX_SUBMISSION FX_TASKS FX_BATCH_DIR FX_STORE_DIR FX_RANKS FX_
   [[ -n "${!var:-}" ]] || die "$var is not set. Submit this job with submit_batch.sh."
 done
 [[ "$FX_MODE" == sample || "$FX_MODE" == reeval ]] || die "FX_MODE must be sample or reeval, got '$FX_MODE'"
+[[ "$FX_MODE" == sample || -n "${FX_TRANSFORMS:-}" ]] || die "FX_TRANSFORMS is not set. Submit this job with submit_batch.sh."
 [[ "$FX_RANKS" =~ ^[1-9][0-9]*$ ]] || die "FX_RANKS must be a positive integer, got '$FX_RANKS'"
 [[ "$FX_TIME_LIMIT_S" =~ ^[1-9][0-9]*$ ]] || die "FX_TIME_LIMIT_S must be a number of seconds, got '$FX_TIME_LIMIT_S'"
 [[ -f "$FX_TASKS" ]] || die "task file $FX_TASKS is missing"
@@ -248,20 +257,24 @@ with numpy.load(sys.argv[1]) as data:
 ' "$1" >/dev/null 2>&1
 }
 timed_out() { [[ "$1" -eq 124 || "$1" -eq 137 ]]; } # exit codes of `timeout` (TERM, KILL)
+at_most() { echo $(($1 < $2 ? $1 : $2)); }
 # time_left RESERVE: seconds until RESERVE seconds before the job's time limit.
 time_left() { echo $((JOB_T0 + FX_TIME_LIMIT_S - $(date +%s) - $1)); }
+# What each step leaves of the job for the steps after it.
+RUN_RESERVE="$(at_most $((FX_TIME_LIMIT_S / 3)) 1800)"
+readonly SOLVE_RESERVE=300
 
-# solve STEP RESERVE NOTE ARGS...: one flexure_to call with a time limit that
-# leaves RESERVE seconds of the job. Sets RC.
+# solve STEP LIMIT NOTE ARGS...: one flexure_to call that is stopped after LIMIT
+# seconds. Sets RC.
 RC=0
 solve() {
   local step="$1" note="$3"
-  STEP_LIMIT="$(time_left "$2")"
+  STEP_LIMIT="$2"
   shift 3
   STEP_T0=$(date +%s)
   if [[ "$STEP_LIMIT" -lt 60 ]]; then
     RC=124
-    note="not started: only $STEP_LIMIT s left"
+    note="not started: only $STEP_LIMIT s left for it"
   else
     say "$step: $note, limit $STEP_LIMIT s"
     CURRENT_STEP="$step"
@@ -308,26 +321,38 @@ rc=0
 step_log container-info "$T0" "$(date +%s)" "$rc"
 sed 's/^/[job] /' "$REC/container-$JOB-$ATTEMPT.txt" || true
 
+# flexure_to solves 0/1 fields with linear_rtol 1e-6 and 1000 iterations, because
+# its 1e-8 for continuous fields is out of reach there. In the folders that
+# reevaluate.py writes, the "continuum" entry is a 0/1 field too, so it gets the
+# same settings.
+solve_stored() { # STEP LIMIT NOTE FOLDER
+  solve "$1" "$2" "$3" evaluate --run "$4" --from "$4/design_discrete.npz" --geometry export --cutoff "$CUTOFF" \
+    --out "$4/evaluation.json" --set solver.linear_rtol=1.0e-06 --set solver.linear_max_it=1000
+}
+
 # ---------------------------------------------------------------- re-evaluation
 if [[ "$FX_MODE" == reeval ]]; then
-  dataset_py reevaluate prepare "$RUN" || finish 1 no-reevaluation "the input could not be written, see $LOG.err"
-  report="$REC/evaluation.json"
-  if [[ -s "$report" ]]; then
-    say "reeval: $report exists, skipping the solve"
-  else
-    # flexure_to solves 0/1 fields with linear_rtol 1e-6 and 1000 iterations,
-    # because its 1e-8 for continuous fields is out of reach there. Here the
-    # "continuum" entry is a 0/1 field too, so it gets the same settings.
-    solve reevaluate-"$CUTOFF" 300 "the stored discrete design" evaluate --run "$REC" --from "$REC/design_discrete.npz" \
-      --geometry export --cutoff "$CUTOFF" --out "$report" --set solver.linear_rtol=1.0e-06 --set solver.linear_max_it=1000
-  fi
-  [[ -s "$report" ]] || finish 1 no-reevaluation "flexure_to wrote no report (exit $RC), see $LOG.out"
-  dataset_py reevaluate compare "$RUN" || finish 1 no-reevaluation "the comparison failed, see $LOG.err"
+  read -r -a TRANSFORMS <<<"$FX_TRANSFORMS"
+  missing=()
+  for transform in "${TRANSFORMS[@]}"; do
+    if [[ -s "$REC/$transform/evaluation.json" ]]; then
+      say "reeval: $transform has a report, skipping the solve"
+      continue
+    fi
+    dataset_py reevaluate image "$RUN" "$transform" ||
+      finish 1 no-reevaluation "the input for $transform could not be written, see $LOG.err"
+    solve_stored "reevaluate-$transform" "$(time_left "$SOLVE_RESERVE")" "the $transform image of the discrete design" "$REC/$transform"
+    [[ -s "$REC/$transform/evaluation.json" ]] || missing+=("$transform")
+  done
+  [[ ${#missing[@]} -eq 0 ]] || finish 1 no-reevaluation "flexure_to wrote no report for ${missing[*]}, see $LOG.out"
+  dataset_py reevaluate compare "$RUN" "${TRANSFORMS[@]}" || finish 1 no-reevaluation "the comparison failed, see $LOG.err"
   if [[ -d "$STORED" ]]; then
-    cp "$report" "$STORED/reeval_evaluation.json"
+    for transform in "${TRANSFORMS[@]}"; do
+      cp "$REC/$transform/evaluation.json" "$STORED/reeval_$transform.json"
+    done
     cp "$RUN/reeval.json" "$STORED/reeval.json"
   fi
-  finish 0 reevaluated "alphas compared in reeval.json"
+  finish 0 reevaluated "alphas of ${#TRANSFORMS[@]} image(s) compared in reeval.json"
 fi
 
 # ---------------------------------------------------------------- 2. the run
@@ -350,8 +375,7 @@ if [[ "$STATE" != finished ]]; then
     done
   fi
   if [[ -n "$SNAPSHOT" ]]; then
-    # What the run step leaves for the evaluation, the row and the copy.
-    solve run "$((FX_TIME_LIMIT_S / 3 < 1800 ? FX_TIME_LIMIT_S / 3 : 1800))" "resumed from $(basename "$SNAPSHOT")" \
+    solve run "$(time_left "$RUN_RESERVE")" "resumed from $(basename "$SNAPSHOT")" \
       run "$RUN/input.yaml" --out "$OUT" --resume "$SNAPSHOT"
   else
     if [[ -n "$(find "$OUT" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
@@ -359,7 +383,7 @@ if [[ "$STATE" != finished ]]; then
       mkdir -p "$OUT"
       say "no cycle to resume from; the earlier files are in run.before-$JOB-$ATTEMPT/"
     fi
-    solve run "$((FX_TIME_LIMIT_S / 3 < 1800 ? FX_TIME_LIMIT_S / 3 : 1800))" "fresh start" run "$RUN/input.yaml" --out "$OUT"
+    solve run "$(time_left "$RUN_RESERVE")" "fresh start" run "$RUN/input.yaml" --out "$OUT"
   fi
   read -r STATE CYCLES STOPPED < <(run_state) || true
   snaps="$(find "$OUT" -maxdepth 1 -name 'cycle_*.npz' | wc -l)"
@@ -383,13 +407,34 @@ report="$OUT/evaluation.json"
 if [[ -s "$report" ]]; then
   say "evaluate: $report exists, skipping the solve"
 else
-  solve evaluate-"$CUTOFF" 300 "last cycle" evaluate --run "$OUT" --geometry export --cutoff "$CUTOFF" --out "$report"
+  solve evaluate-"$CUTOFF" "$(time_left "$SOLVE_RESERVE")" "last cycle" evaluate --run "$OUT" --geometry export \
+    --cutoff "$CUTOFF" --out "$report"
   # Exit codes 2 (does not reproduce the history) and 3 (a motion did not reach
   # its load) still come with a report; the row records both.
   [[ -s "$report" ]] || finish 1 no-evaluation "flexure_to wrote no report (exit $RC), see $LOG.out"
 fi
 
-# ---------------------------------------------------------------- 4. the row
+# ---------------------------------------------------------------- 4. the discrete design as a plain field
+# It takes one or two minutes. A solve that has not finished after the limit below
+# is given up and the row is written without it. If the job had less time left than
+# that, the sample is not finished: the next submission has the time.
+PLAIN="$RUN/plain"
+plain_limit="$(at_most $((FX_TIME_LIMIT_S / 4)) 900)"
+if [[ -s "$PLAIN/evaluation.json" ]]; then
+  say "plain: $PLAIN/evaluation.json exists, skipping the solve"
+else
+  dataset_py reevaluate plain "$RUN" || finish 1 no-row "the input of the plain solve could not be written, see $LOG.err"
+  left="$(time_left "$SOLVE_RESERVE")"
+  solve_stored plain-"$CUTOFF" "$(at_most "$left" "$plain_limit")" "the discrete design as a plain 0/1 field" "$PLAIN"
+  if [[ ! -s "$PLAIN/evaluation.json" ]]; then
+    if timed_out "$RC" && [[ "$left" -lt "$plain_limit" ]]; then
+      finish 1 plain-timeout "no time was left to solve the discrete design; submit the batch again to finish the sample"
+    fi
+    say "WARNING: the plain solve wrote no report (exit $RC); the row gets no discrete response"
+  fi
+fi
+
+# ---------------------------------------------------------------- 5. the row
 # The accounting so far, for the row's CPU-hours. A job cannot see its own final
 # record, so this misses the seconds that are still to come.
 if command -v sacct >/dev/null 2>&1; then
@@ -401,7 +446,7 @@ if [[ ! -s "$RUN/row.json" ]]; then
   dataset_py assemble_row assemble "$RUN" || finish 1 no-row "the row was refused, see the last lines of $LOG.err"
 fi
 
-# ---------------------------------------------------------------- 5. the store
+# ---------------------------------------------------------------- 6. the store
 # Copied under a temporary name and renamed, so a sample folder in the store is
 # always complete.
 store_sample() {
@@ -410,6 +455,10 @@ store_sample() {
   # outcome.txt still says "started" here; collect_batch.sh adds the final one.
   find "$RUN" -maxdepth 1 -type f ! -name '.*' ! -name outcome.txt -exec cp -p {} "$tmp/" \; || return 1
   find "$OUT" -maxdepth 1 -type f \( -name '*.json' -o -name '*.yaml' -o -name '*.csv' -o -name '*.md' \) -exec cp -p {} "$tmp/run/" \; || return 1
+  mkdir -p "$tmp/plain" || return 1
+  for f in evaluation.json design_discrete.npz; do
+    [[ ! -f "$PLAIN/$f" ]] || cp -p "$PLAIN/$f" "$tmp/plain/" || return 1
+  done
   # The evaluated snapshot is the newest one; assemble_row checked that.
   f="$(find "$OUT" -maxdepth 1 -name 'cycle_*.npz' -printf '%f\n' | sort | tail -n 1)"
   cp -p "$OUT/to_final.npz" "$OUT/$f" "$tmp/run/" || return 1
@@ -422,4 +471,6 @@ store_sample() {
 if ! store_sample; then
   finish 1 not-stored "the row exists in $RUN, but copying it to $STORED failed (is the home quota full? see lquota)"
 fi
-finish 0 row "$CYCLES cycle(s), stopped by $STOPPED; $(du -sh "$STORED" | cut -f1) in the store"
+note=""
+grep -q '"discrete_solve_complete": true' "$RUN/row.json" || note="; WITHOUT the discrete response, the plain solve failed"
+finish 0 row "$CYCLES cycle(s), stopped by $STOPPED$note; $(du -sh "$STORED" | cut -f1) in the store"

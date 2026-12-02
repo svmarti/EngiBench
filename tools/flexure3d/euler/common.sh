@@ -37,7 +37,7 @@ fx_load_env() {
 # fx_batch_root NAME: set ROOT and STORE, the folders of a batch below
 # $FLEXURE_SCRATCH and $FLEXURE_STORE. Call it after fx_load_env.
 fx_batch_root() {
-  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || fx_die "'$1' is not a batch name. Give the name from the batch file, for example t02."
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || fx_die "'$1' is not a batch name. Give the name from the batch file, for example t03."
   # shellcheck disable=SC2034 # used by the sourcing script
   ROOT="$FLEXURE_SCRATCH/$1"
   # shellcheck disable=SC2034

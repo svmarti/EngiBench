@@ -1,0 +1,27 @@
+{
+  "batch": "t03-smoke",
+  "time_limit": "01:00:00",
+  "max_running": 2,
+  "reevaluate": ["S1"],
+  "transforms": ["swap_xy"],
+  "samples": [
+    {
+      "sample_id": "S1",
+      "caps": {"tx": 0.7},
+      "n": 16,
+      "cycles": 10,
+      "ranks": 4,
+      "note": "Small, short run through the whole chain. With tx compliant, swapping x and y changes the alphas. The loose cap keeps the design above the cutoff."
+    },
+    {
+      "sample_id": "S2",
+      "caps": {"tx": 0.7},
+      "n": 16,
+      "cycles": 10,
+      "ranks": 4,
+      "initial_design": "random",
+      "seed": 1,
+      "note": "As S1 from a random starting design."
+    }
+  ]
+}

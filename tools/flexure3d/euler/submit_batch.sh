@@ -8,7 +8,9 @@
 # tools/flexure3d/dataset/sample_spec.py. Every sample is one array task, which
 # runs, evaluates and stores it (flexure_job.sh). Samples named under
 # "reevaluate" get one more task each, in a second array that starts when the
-# first one has ended.
+# first one has ended: it solves symmetric images of their discrete designs.
+# With "reuse_runs" the finished runs are copied from an earlier batch's folder in
+# the store, and the tasks only evaluate them and write their rows.
 #
 # Safe to run again with the same file: it submits only what is missing. A
 # sample is left out when its row is in the store, when it is still in the
@@ -94,7 +96,7 @@ while [[ $# -gt 0 ]]; do
 done
 [[ -n "$BATCH_FILE" ]] || {
   usage >&2
-  fx_die "give a batch file, for example tools/flexure3d/specs/t02.json"
+  fx_die "give a batch file, for example tools/flexure3d/specs/t03.json"
 }
 [[ -f "$BATCH_FILE" ]] || fx_die "batch file $BATCH_FILE not found"
 BATCH_FILE="$(cd "$(dirname "$BATCH_FILE")" && pwd)/$(basename "$BATCH_FILE")"
@@ -125,6 +127,8 @@ TIME_LIMIT=""
 TIME_LIMIT_S=""
 MEM=""
 REEVALUATE=""
+TRANSFORMS=""
+REUSE=""
 while IFS=$'\t' read -r name value; do
   case "$name" in
     batch) BATCH="$value" ;;
@@ -134,6 +138,8 @@ while IFS=$'\t' read -r name value; do
     mem_per_rank) MEM="$value" ;;
     max_running) MAX_RUNNING="${MAX_RUNNING:-$value}" ;;
     reevaluate) REEVALUATE="$value" ;;
+    transforms) TRANSFORMS="$value" ;;
+    reuse_runs) REUSE="$value" ;;
   esac
 done <<<"$INFO"
 [[ "$RANKS" -le "$MAX_RANKS" ]] || fx_die "the batch asks for $RANKS ranks; more than $MAX_RANKS is not agreed"
@@ -185,11 +191,15 @@ for id in "${S_ID[@]}"; do
     TODO_ID+=("$id")
     if [[ -d "$ROOT/$id/run" ]]; then
       state="submit: continue (last outcome: ${word:-none})"
+    elif [[ -n "$REUSE" ]]; then
+      [[ -s "$FLEXURE_STORE/$REUSE/$id/row.json" && -d "$FLEXURE_STORE/$REUSE/$id/run" ]] ||
+        fx_die "reuse_runs: $FLEXURE_STORE/$REUSE/$id holds no finished sample"
+      state="submit: new, with the run of batch $REUSE"
     else
       state="submit: new"
     fi
   fi
-  printf '   %-12s %s\n' "$id" "$state"
+  printf '   %-14s %s\n' "$id" "$state"
 done
 [[ ${#TODO_ID[@]} -le "$MAX_TASKS" ]] || fx_die "${#TODO_ID[@]} tasks are more than one array can hold ($MAX_TASKS). Split the batch file."
 
@@ -206,7 +216,7 @@ for id in $REEVALUATE; do
   else
     state="left out: the sample has no row yet"
   fi
-  printf '   %-12s re-evaluation: %s\n' "$id" "$state"
+  printf '   %-14s re-evaluation (%s): %s\n' "$id" "$TRANSFORMS" "$state"
 done
 if [[ ${#TODO_ID[@]} -eq 0 && ${#RE_ID[@]} -eq 0 ]]; then
   echo "nothing to submit."
@@ -225,6 +235,19 @@ else
   if [[ ${#TODO_ID[@]} -gt 0 ]]; then
     spec_py write "$BATCH_FILE" "$ROOT" "${TODO_ID[@]}" >"$SUBMISSION/samples.txt" ||
       fx_die "the sample folders could not be written (message above); nothing was submitted"
+  fi
+  if [[ -n "$REUSE" ]]; then
+    for id in "${TODO_ID[@]}"; do
+      [[ ! -d "$ROOT/$id/run" ]] || continue
+      # The records of the jobs that made the run belong to it. The copy gets its
+      # name last, so an interrupted one is not taken for a run.
+      src="$FLEXURE_STORE/$REUSE/$id"
+      rm -rf "$ROOT/$id/.run.copy"
+      cp -p "$src"/steps.tsv "$src"/node-*.txt "$src"/container-*.txt "$ROOT/$id/"
+      cp -p "$src/submit.txt" "$ROOT/$id/submit-$REUSE.txt"
+      cp -rp "$src/run" "$ROOT/$id/.run.copy"
+      mv "$ROOT/$id/.run.copy" "$ROOT/$id/run"
+    done
   fi
   cp "$TOOLS_DIR"/dataset/*.py "$SUBMISSION/code/dataset/"
   cp "$BATCH_FILE" "$SUBMISSION/batch.json"
@@ -246,7 +269,7 @@ submit_array() {
   local -a ids=("$@") args envs
   if [[ "$mode" == reeval ]]; then
     suffix=".reeval"
-    if [[ "$time_s" -gt 3600 ]]; then # one evaluation takes minutes
+    if [[ "$time_s" -gt 3600 ]]; then # one image takes minutes
       time="01:00:00"
       time_s=3600
     fi
@@ -255,9 +278,11 @@ submit_array() {
     --time="$time" --output="$ROOT/logs/slurm-%A_%a.out" --error="$ROOT/logs/slurm-%A_%a.err")
   [[ -z "$dependency" ]] || args+=(--dependency="afterany:$dependency")
   envs=(FX_MODE="$mode" FX_SUBMISSION="$SUBMISSION" FX_TASKS="$tasks" FX_BATCH_DIR="$ROOT" FX_STORE_DIR="$STORE"
-    FX_RANKS="$RANKS" FX_TIME_LIMIT_S="$time_s")
+    FX_TRANSFORMS="$TRANSFORMS" FX_RANKS="$RANKS" FX_TIME_LIMIT_S="$time_s")
   printf -- '-- %s array: %d task(s), at most %s at once: %s\n' "$mode" "${#ids[@]}" "$MAX_RUNNING" "${ids[*]}"
-  printf '   command  env %s sbatch --export=ALL %s %s\n' "${envs[*]}" "${args[*]}" "$JOB_SCRIPT"
+  printf '   command  env'
+  printf ' %q' "${envs[@]}" sbatch --export=ALL "${args[@]}" "$JOB_SCRIPT"
+  printf '\n'
   if [[ "$DRY_RUN" -eq 1 ]]; then
     printf '   Slurm estimate (sbatch --test-only, nothing is submitted):\n'
     { env "${envs[@]}" timeout 60 sbatch --export=ALL --test-only "${args[@]}" "$JOB_SCRIPT" 2>&1 || true; } | sed 's/^/     /'

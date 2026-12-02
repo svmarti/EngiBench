@@ -1,33 +1,41 @@
-"""Solve a stored discrete design again and compare its alphas with the row.
+"""Solve a discrete design as a plain 0/1 field: as it is, or as a symmetric image.
 
-The question is whether `design_discrete`, taken from a row as a plain 0/1 field,
-gives back the `alpha_discrete_*` values stored with it. `prepare` writes a small
-run folder that flexure_to's `evaluate` can read:
+flexure_to evaluates the fields of a run folder only, so these commands write
+small folders that its `evaluate` can read:
 
-    design_discrete.npz        the stored design under the name rho_grid
+    design_discrete.npz        the design under the name rho_grid
     summary.json, run.yaml     the run's settings
     w0_grid.json               its solid reference energies
-
-`history.csv` is left out on purpose. It describes the continuous design, and
-`evaluate` would compare the two and report a mismatch.
+    history.csv                one line with the loads of the run's evaluation, and
+                               nothing else. flexure_to takes the loads from there;
+                               without alphas it has nothing to compare the solve with
 
 `evaluate --from design_discrete.npz --geometry export` then solves two fields:
-  - "export": the design thresholded and repaired again, with the density floor
-    in the void, at the tolerance for 0/1 fields. The same solve as the one that
-    produced the stored alphas, so it should reproduce them.
-  - "continuum": the design exactly as stored, without a floor. flexure_to's
-    tolerance for continuous fields is too tight for 0/1 fields, so the job
-    loosens it to the one of the "export" entry.
 
-`compare` writes `reeval.json` with the stored and the new alphas side by side.
+  - "continuum": the design exactly as stored. This is the plain solve;
+  - "export": the design through the exporter once more, with flexure_to's density
+    floor in the empty cells.
 
-    python3 -m dataset.reevaluate prepare SAMPLE_FOLDER
-    python3 -m dataset.reevaluate compare SAMPLE_FOLDER
+flexure_to's tolerance for continuous fields is too tight for 0/1 fields, so the
+job loosens it to the one it uses for its "export" entry.
+
+Commands, in the order `flexure_job.sh` uses them:
+
+    python3 -m dataset.reevaluate plain SAMPLE_FOLDER
+        write SAMPLE_FOLDER/plain/ for the discrete design of a finished run, before
+        the row is assembled; `assemble_row` reads the result
+    python3 -m dataset.reevaluate image SAMPLE_FOLDER TRANSFORM
+        write SAMPLE_FOLDER/reeval/TRANSFORM/ for a mirrored or swapped copy of the
+        row's discrete design
+    python3 -m dataset.reevaluate compare SAMPLE_FOLDER TRANSFORM...
+        write reeval.json: the alphas of the images, the ones that the symmetry of
+        the problem predicts from the row, and their differences
 """
 
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import math
 from pathlib import Path
@@ -37,96 +45,135 @@ from typing import Any, TYPE_CHECKING
 
 import numpy as np
 
+from .assemble_row import DESIGN_FILE
+from .assemble_row import evaluated_designs
 from .assemble_row import load_row
+from .assemble_row import PLAIN_DIR
+from .assemble_row import read_json
 from .assemble_row import RowError
+from .sample_spec import load_spec
 from .sample_spec import MOTIONS
+from .sample_spec import SpecError
+from .sample_spec import TRANSFORMS
+from .symmetry import transform_design
+from .symmetry import transform_response
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-DESIGN_FILE = "design_discrete.npz"
+    import numpy.typing as npt
+
 _RUN_FILES = ("summary.json", "run.yaml", "w0_grid.json")
+_ENTRIES = {"discrete": "continuum", "export": "export"}
+"""The responses that an image is compared in, with the names of flexure_to's entries."""
 
 
-def prepare(sample_dir: Path) -> Path:
-    """Write the folder that `evaluate` reads (`SAMPLE_FOLDER/reeval`) and return it."""
-    row = load_row(sample_dir)
-    folder = sample_dir / "reeval"
-    folder.mkdir(exist_ok=True)
+def write_solve_folder(folder: Path, run_dir: Path, design: npt.NDArray[Any]) -> None:
+    """Write the folder that `evaluate` reads to solve `design` with a run's settings and loads."""
+    loads = read_json(run_dir / "evaluation.json")["fields"]["export"]["loads"]
+    folder.mkdir(parents=True, exist_ok=True)
     for name in _RUN_FILES:
-        shutil.copyfile(sample_dir / "run" / name, folder / name)
-    np.savez_compressed(folder / DESIGN_FILE, rho_grid=row.arrays["design_discrete"].astype(np.float64))
+        shutil.copyfile(run_dir / name, folder / name)
+    with (folder / "history.csv").open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.writer(stream, lineterminator="\n")
+        writer.writerow(["cycle", *(f"load_{m}" for m in MOTIONS)])
+        writer.writerow([1, *(repr(float(loads[m])) for m in MOTIONS)])
+    np.savez_compressed(folder / DESIGN_FILE, rho_grid=design.astype(np.float64))
+
+
+def prepare_plain(sample_dir: Path) -> Path:
+    """Write the folder for the plain solve of a finished run's discrete design."""
+    _, solid = evaluated_designs(sample_dir / "run", load_spec(sample_dir / "spec.json"))
+    write_solve_folder(sample_dir / PLAIN_DIR, sample_dir / "run", solid)
+    return sample_dir / PLAIN_DIR
+
+
+def prepare_image(sample_dir: Path, transform: str) -> Path:
+    """Write the folder for the solve of one image of the row's discrete design."""
+    folder = sample_dir / "reeval" / transform
+    write_solve_folder(
+        folder, sample_dir / "run", transform_design(load_row(sample_dir).arrays["design_discrete"], transform)
+    )
     return folder
 
 
-def _relative(new: float, stored: float) -> float | None:
-    """Relative difference as JSON data: None where a value is missing."""
-    difference = (new - stored) / stored if stored else math.nan
-    return difference if math.isfinite(difference) else None
+def _compared(predicted: float, solved: Any) -> dict[str, float | None]:
+    """Predicted and solved value with their relative difference; None for what is missing."""
+    value = None if solved is None or not math.isfinite(float(solved)) else float(solved)
+    if not math.isfinite(predicted):
+        return {"predicted": None, "solved": value, "rel_diff": None}
+    return {"predicted": predicted, "solved": value, "rel_diff": None if value is None else value / predicted - 1.0}
 
 
-def compare(sample_dir: Path) -> dict[str, Any]:
-    """Put the stored and the new alphas side by side; writes `reeval.json`."""
+def compare(sample_dir: Path, transforms: Sequence[str]) -> dict[str, Any]:
+    """Put the predicted and the solved alphas of the images side by side; writes `reeval.json`."""
     row = load_row(sample_dir)
-    first = json.loads((sample_dir / "run" / "evaluation.json").read_text(encoding="utf-8"))
-    again = json.loads((sample_dir / "reeval" / "evaluation.json").read_text(encoding="utf-8"))
-    if again["meta"]["snapshot"] != DESIGN_FILE or again["meta"]["cutoff"] != row.scalars["cutoff"]:
-        raise RowError("reeval/evaluation.json is not an evaluation of the stored discrete design")
-
-    motions: dict[str, dict[str, float | None]] = {}
-    worst: dict[str, float | None] = {}
-    for m in MOTIONS:
-        stored = row.scalars[f"alpha_discrete_{m}"]
-        motions[m] = {"stored": stored if math.isfinite(stored) else None}
-        for name, entry in (("as_exported", "export"), ("as_stored", "continuum")):
-            value = again["fields"][entry]["alpha"].get(m)
-            motions[m][name] = value
-            motions[m][f"{name}_rel_diff"] = None if value is None else _relative(value, stored)
-    for name in ("as_exported", "as_stored"):
-        differences = [motions[m][f"{name}_rel_diff"] for m in MOTIONS]
-        known = [abs(d) for d in differences if d is not None]
-        worst[name] = max(known) if len(known) == len(MOTIONS) else None
-    result = {
-        "sample_id": row.scalars["sample_id"],
-        "alpha": motions,
-        "worst_rel_diff": worst,
-        # The stored design must pass through the exporter unchanged, and both
-        # evaluations must load every motion by the same amount. Otherwise the
-        # alphas belong to two different problems.
-        "same_solid_fraction": again["fields"]["export"]["solid_fraction"] == row.scalars["solid_fraction_discrete"],
-        "same_loads": again["fields"]["export"]["loads"] == first["fields"]["export"]["loads"],
-        "complete": bool(again["complete"]),
-    }
+    first = read_json(sample_dir / "run" / "evaluation.json")
+    images: dict[str, Any] = {}
+    for transform in transforms:
+        folder = sample_dir / "reeval" / transform
+        report = read_json(folder / "evaluation.json")
+        with np.load(folder / DESIGN_FILE, allow_pickle=False) as data:
+            solved_design = data["rho_grid"]
+        if report["meta"]["snapshot"] != DESIGN_FILE or report["meta"]["cutoff"] != row.scalars["cutoff"]:
+            raise RowError(f"{transform}/evaluation.json is not the solve of {DESIGN_FILE}")
+        if not np.array_equal(solved_design, transform_design(row.arrays["design_discrete"], transform)):
+            raise RowError(f"{transform}/{DESIGN_FILE} is not the image of the row's discrete design")
+        image: dict[str, Any] = {}
+        for response, entry in _ENTRIES.items():
+            predicted = transform_response({m: row.scalars[f"alpha_{response}_{m}"] for m in MOTIONS}, transform)
+            alpha = report["fields"][entry]["alpha"]
+            image[response] = {m: _compared(predicted[m], alpha.get(m)) for m in MOTIONS}
+            differences = [image[response][m]["rel_diff"] for m in MOTIONS]
+            image[response]["worst_rel_diff"] = None if None in differences else max(map(abs, differences))
+        # Another load would make it another problem (outside the linear regime).
+        image["same_loads"] = report["fields"]["continuum"]["loads"] == first["fields"]["export"]["loads"]
+        image["complete"] = bool(report["complete"])
+        images[transform] = image
+    result = {"sample_id": row.scalars["sample_id"], "images": images}
     (sample_dir / "reeval.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8", newline="\n")
     return result
 
 
+def _print(result: dict[str, Any]) -> None:
+    def number(value: float | None, form: str) -> str:
+        return "none" if value is None else format(value, form)
+
+    for transform, image in result["images"].items():
+        print(
+            f"reevaluate: {result['sample_id']} {transform}: largest relative difference "
+            f"{number(image['discrete']['worst_rel_diff'], '.1e')}, same loads {image['same_loads']}"
+        )
+        for motion in MOTIONS:
+            c = image["discrete"][motion]
+            print(
+                f"reevaluate:   {motion}  predicted {number(c['predicted'], '.6g')}  solved {number(c['solved'], '.6g')}"
+                f"  ({number(c['rel_diff'], '+.1e')})"
+            )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Command line used by `flexure_job.sh`; see the module text."""
-    parser = argparse.ArgumentParser(
-        prog="python3 -m dataset.reevaluate", description="Re-evaluate a stored discrete design."
-    )
-    parser.add_argument("command", choices=("prepare", "compare"))
-    parser.add_argument("sample_dir", type=Path)
+    parser = argparse.ArgumentParser(prog="python3 -m dataset.reevaluate", description="Solve a discrete design again.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    plain = commands.add_parser("plain", help="write SAMPLE_FOLDER/plain/ for the solve as a plain 0/1 field")
+    image = commands.add_parser("image", help="write SAMPLE_FOLDER/reeval/TRANSFORM/ for the solve of an image")
+    comparison = commands.add_parser("compare", help="write reeval.json from the solved images")
+    for command in (plain, image, comparison):
+        command.add_argument("sample_dir", type=Path)
+    image.add_argument("transform", choices=TRANSFORMS)
+    comparison.add_argument("transforms", nargs="+", choices=TRANSFORMS, metavar="TRANSFORM")
     args = parser.parse_args(argv)
     try:
-        if args.command == "prepare":
-            prepare(args.sample_dir)
-            return 0
-        result = compare(args.sample_dir)
-    except (RowError, OSError, KeyError, ValueError) as exc:
+        if args.command == "plain":
+            prepare_plain(args.sample_dir)
+        elif args.command == "image":
+            prepare_image(args.sample_dir, args.transform)
+        else:
+            _print(compare(args.sample_dir, args.transforms))
+    except (RowError, SpecError, OSError, KeyError, TypeError, ValueError) as exc:
         print(f"reevaluate: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
-    print(
-        f"reevaluate: {result['sample_id']}: same solid fraction {result['same_solid_fraction']}, same loads {result['same_loads']}"
-    )
-    print("reevaluate: motion  stored    as exported (rel. diff.)  as stored (rel. diff.)")
-    for motion, values in result["alpha"].items():
-        cells = [f"{values[k]:.6g}" if values[k] is not None else "none" for k in ("stored", "as_exported", "as_stored")]
-        diffs = [
-            f"{values[k]:+.1e}" if values[k] is not None else "none" for k in ("as_exported_rel_diff", "as_stored_rel_diff")
-        ]
-        print(f"reevaluate: {motion}      {cells[0]}  {cells[1]} ({diffs[0]})  {cells[2]} ({diffs[1]})")
     return 0
 
 

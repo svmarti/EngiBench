@@ -13,14 +13,18 @@ A `Batch` is the list of samples that one call of `submit_batch.sh` submits,
 read from a JSON file (`load_batch`):
 
     {
-      "batch": "t02",                  folder name below $FLEXURE_SCRATCH
+      "batch": "t03",                  folder name below $FLEXURE_SCRATCH
       "time_limit": "04:00:00",        per array task (default 04:00:00)
-      "mem_per_rank": "6G",            (default 6G)
-      "max_running": 4,                array tasks running at once (default 4)
-      "reevaluate": ["B1"],            samples whose discrete design is solved again
+      "mem_per_rank": "3G",            (default 3G)
+      "max_running": 20,               array tasks running at once (default 4)
+      "reevaluate": ["tz-c05"],        samples whose discrete design is solved again
+                                       as mirrored and swapped copies
+      "transforms": ["mirror_x"],      which copies (default: all of TRANSFORMS)
+      "reuse_runs": "t02",             take the finished runs from this earlier
+                                       batch instead of optimising (default: no)
       "samples": [
-        {"sample_id": "B1", "caps": {"tz": 0.05}},
-        {"sample_id": "B3", "caps": {"rx": 0.1}, "note": "another cap"}
+        {"sample_id": "tz-c05", "caps": {"tz": 0.05}},
+        {"sample_id": "rx-c10", "caps": {"rx": 0.1}, "note": "another cap"}
       ]
     }
 
@@ -44,6 +48,7 @@ from dataclasses import dataclass
 from dataclasses import field
 from dataclasses import fields
 from dataclasses import MISSING
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -57,6 +62,9 @@ if TYPE_CHECKING:
 MOTIONS = ("tx", "ty", "tz", "rx", "ry", "rz")
 REGIMES = ("linear", "finite")
 INITIAL_DESIGNS = ("solid", "uniform", "hollow_cube", "random")
+
+TRANSFORMS = ("mirror_x", "mirror_y", "mirror_z", "swap_xy")
+"""The symmetries of the cube under which a design can be solved again (`symmetry.py`)."""
 
 CUBE_SIZE_MM = 40.0
 FILTER_RADIUS_MM = 4.0
@@ -82,12 +90,20 @@ PRODUCTION_SETTINGS: dict[str, Any] = {
 }
 """The decided production settings that differ from flexure_to 1.5.2's defaults.
 
-They are the settings of the T01 timing runs. The ones that depend on the
-request (mesh, filter radius, caps, cycles, physics) are in `run_settings`.
+The ones that depend on the request (mesh, filter radius, caps, cycles) are in
+`run_settings`, the ones that depend on the regime in `_REGIME_SETTINGS`.
 """
 
 _REGIME_SETTINGS: dict[str, dict[str, Any]] = {
-    "linear": {"material.geometric_nonlinear": False, "material.material_nonlinear": False},
+    "linear": {
+        "material.geometric_nonlinear": False,
+        "material.material_nonlinear": False,
+        # One load increment per motion. The response is proportional to the load,
+        # so flexure_to's five increments give the same result for more time. It
+        # still halves the increment when a solve fails.
+        "solver.ramp_dt0": 1.0,
+        "solver.ramp_dt_max": 1.0,
+    },
     "finite": {},
 }
 
@@ -215,6 +231,16 @@ class SampleSpec:
         settings.update(self.overrides)
         return settings
 
+    @property
+    def request_id(self) -> str:
+        """A short hash of everything that defines the request, without the sample's name.
+
+        Two samples with the same value ask for the same design, so their
+        differences are the variation between repeated runs.
+        """
+        request = {"settings": as_floats(self.run_settings()), "ranks": self.ranks, "cutoff": self.cutoff}
+        return hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()[:12]
+
     def run_file(self) -> str:
         """The flexure_to run file (YAML) for this sample."""
         lines = [f"# Sample {self.sample_id}, written by sample_spec.py. Settings not listed keep flexure_to's defaults."]
@@ -249,6 +275,17 @@ class SampleSpec:
         return cls(**data)
 
 
+def as_floats(value: Any) -> Any:
+    """A setting with tuples as lists and whole numbers as floats, for comparison."""
+    if isinstance(value, list | tuple):
+        return [as_floats(item) for item in value]
+    if isinstance(value, dict):
+        return {key: as_floats(item) for key, item in value.items()}
+    if isinstance(value, int) and not isinstance(value, bool):
+        return float(value)
+    return value
+
+
 def _yaml(value: Any) -> str:
     """One value in YAML flow style, as flexure_to's YAML 1.1 loader reads it back."""
     if isinstance(value, bool):
@@ -277,9 +314,11 @@ class Batch:
     batch: str
     samples: tuple[SampleSpec, ...]
     time_limit: str = "04:00:00"
-    mem_per_rank: str = "6G"
+    mem_per_rank: str = "3G"
     max_running: int = 4
     reevaluate: tuple[str, ...] = ()
+    transforms: tuple[str, ...] = TRANSFORMS
+    reuse_runs: str = ""
 
     def __post_init__(self) -> None:
         """Check the job settings, and that the samples fit into one array."""
@@ -298,7 +337,7 @@ class Batch:
         )
         _require(
             isinstance(self.mem_per_rank, str) and _MEM_PATTERN.fullmatch(self.mem_per_rank),
-            f"mem_per_rank must look like 6G, got {self.mem_per_rank!r}",
+            f"mem_per_rank must look like 3G, got {self.mem_per_rank!r}",
         )
         _require(
             _is_int(self.max_running) and self.max_running >= 1,
@@ -306,6 +345,18 @@ class Batch:
         )
         absent = sorted(set(self.reevaluate) - {s.sample_id for s in self.samples})
         _require(not absent, f"reevaluate names unknown sample(s) {absent}")
+        _require(
+            self.transforms
+            and len(set(self.transforms)) == len(self.transforms)
+            and set(self.transforms) <= set(TRANSFORMS),
+            f"transforms must be a list of different names from {TRANSFORMS}, got {list(self.transforms)}",
+        )
+        _require(
+            isinstance(self.reuse_runs, str)
+            and (not self.reuse_runs or _ID_PATTERN.fullmatch(self.reuse_runs))
+            and self.reuse_runs != self.batch,
+            f"reuse_runs must name another batch, got {self.reuse_runs!r}",
+        )
 
     @property
     def time_limit_s(self) -> int:
@@ -329,9 +380,11 @@ def load_batch(path: Path | str) -> Batch:
     unknown = sorted(set(data) - known)
     _require(not unknown, f"{path}: unknown key(s) {unknown}; valid: {sorted(known)}")
     _require("batch" in data and isinstance(data.get("samples"), list), f"{path}: needs 'batch' and a list 'samples'")
-    _require(isinstance(data.get("reevaluate", []), list), f"{path}: reevaluate must be a list of sample ids")
+    lists = [name for name in ("reevaluate", "transforms") if name in data]
+    for name in lists:
+        _require(isinstance(data[name], list), f"{path}: {name} must be a list of names")
     samples = tuple(SampleSpec.from_dict(entry) for entry in data["samples"])
-    return Batch(**{**data, "samples": samples, "reevaluate": tuple(data.get("reevaluate", []))})
+    return Batch(**{**data, **{name: tuple(data[name]) for name in lists}, "samples": samples})
 
 
 def load_spec(path: Path | str) -> SampleSpec:
@@ -379,6 +432,8 @@ def _command(args: argparse.Namespace) -> None:
             "mem_per_rank": batch.mem_per_rank,
             "max_running": batch.max_running,
             "reevaluate": " ".join(batch.reevaluate),
+            "transforms": " ".join(batch.transforms),
+            "reuse_runs": batch.reuse_runs,
         }
         for name, value in values.items():
             print(f"{name}\t{value}")

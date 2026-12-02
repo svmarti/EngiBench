@@ -1,0 +1,28 @@
+{
+  "batch": "t02-v2",
+  "time_limit": "01:00:00",
+  "reuse_runs": "t02",
+  "samples": [
+    {
+      "sample_id": "B1",
+      "caps": {"tz": 0.05},
+      "overrides": {"solver.ramp_dt0": 0.125, "solver.ramp_dt_max": 0.25},
+      "note": "The runs of batch t02 with the row fields of t03. B1 repeats T01's run A4; B1, B3 and B4 used five load increments per motion."
+    },
+    {
+      "sample_id": "B2",
+      "caps": {"tz": 0.05},
+      "note": "One load increment per motion, so the same request as tz-c05 in t03."
+    },
+    {
+      "sample_id": "B3",
+      "caps": {"rx": 0.1},
+      "overrides": {"solver.ramp_dt0": 0.125, "solver.ramp_dt_max": 0.25}
+    },
+    {
+      "sample_id": "B4",
+      "caps": {"tx": 0.1, "ty": 0.1},
+      "overrides": {"solver.ramp_dt0": 0.125, "solver.ramp_dt_max": 0.25}
+    }
+  ]
+}

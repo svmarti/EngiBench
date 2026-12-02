@@ -40,6 +40,33 @@ def test_caps_are_kept_in_the_order_of_the_motions() -> None:
     assert spec.run_settings()["optimise.se_constraints"] == [0.05, 0.2, 0.05, 0.05, 0.05, 1.0]
 
 
+def test_one_load_increment_is_the_default_of_the_linear_regime_only() -> None:
+    settings = SampleSpec("x", {"tz": 0.05}).run_settings()
+    assert (settings["solver.ramp_dt0"], settings["solver.ramp_dt_max"]) == (1.0, 1.0)
+    assert "solver.ramp_dt0" not in SampleSpec("x", {"tz": 0.05}, regime="finite").run_settings()
+
+
+def test_the_request_id_ignores_the_name_and_nothing_else() -> None:
+    x = SampleSpec("x", {"tz": 0.05})
+    # The same request: another name, a note, and a default spelled out.
+    same = SampleSpec("y", {"tz": 0.05}, overrides={"solver.ramp_dt0": 1}, note="n")
+    assert x.request_id == same.request_id
+    others = [
+        SampleSpec("x", {"tz": 0.06}),
+        SampleSpec("x", {"tz": 0.05, "tx": 0.05}),
+        SampleSpec("x", {"tz": 0.05}, n=16),
+        SampleSpec("x", {"tz": 0.05}, regime="finite"),
+        SampleSpec("x", {"tz": 0.05}, cycles=40),
+        SampleSpec("x", {"tz": 0.05}, ranks=8),
+        SampleSpec("x", {"tz": 0.05}, cutoff=0.4),
+        SampleSpec("x", {"tz": 0.05}, initial_design="uniform"),
+        SampleSpec("x", {"tz": 0.05}, initial_design="random", seed=1),
+        SampleSpec("x", {"tz": 0.05}, initial_design="random", seed=2),
+        SampleSpec("x", {"tz": 0.05}, overrides={"solver.ramp_dt0": 0.125}),
+    ]
+    assert len({spec.request_id for spec in [x, *others]}) == len(others) + 1
+
+
 @pytest.mark.parametrize(("n", "elements"), [(16, 1.6), (32, 3.2), (40, 4.0)])
 def test_filter_radius_keeps_its_physical_size(n: int, elements: float) -> None:
     assert SampleSpec("x", {"tz": 0.05}, n=n).run_settings()["mesh.filter_radius"] == elements
@@ -99,14 +126,15 @@ def test_run_file_states_the_settings(spec: SampleSpec) -> None:
 def test_small_numbers_survive_yaml() -> None:
     yaml = pytest.importorskip("yaml")
     spec = SampleSpec("x", {"tz": 0.05}, overrides={"solver.linear_rtol": 1e-06, "solver.newton_rtol": 2.5e-07})
-    assert yaml.safe_load(spec.run_file())["solver"] == {"linear_rtol": 1e-06, "newton_rtol": 2.5e-07}
+    solver = yaml.safe_load(spec.run_file())["solver"]
+    assert (solver["linear_rtol"], solver["newton_rtol"]) == (1e-06, 2.5e-07)
 
 
 def test_b1_asks_for_the_settings_of_the_timing_run() -> None:
     """`runs/t01/A4.yaml` is the resolved run file of the run that B1 repeats."""
     yaml = pytest.importorskip("yaml")
     reference = flat(yaml.safe_load((TOOLS / "runs" / "t01" / "A4.yaml").read_text(encoding="utf-8")))
-    b1 = load_batch(TOOLS / "specs" / "t02.json").samples[0]
+    b1 = load_batch(TOOLS / "specs" / "t02_v2.json").samples[0]
     assert {key: reference[key] for key in b1.run_settings()} == b1.run_settings()
 
 
@@ -119,7 +147,7 @@ def test_run_file_passes_the_check_of_flexure_to(spec: SampleSpec, to_fixtures: 
 
 
 def test_b1_resolves_to_the_timing_run(to_fixtures: Path, tmp_path: Path) -> None:
-    b1 = load_batch(TOOLS / "specs" / "t02.json").samples[0]
+    b1 = load_batch(TOOLS / "specs" / "t02_v2.json").samples[0]
     write_sample(b1, tmp_path)
     code = (
         "import json, sys; from flexure_to import params; "
@@ -154,6 +182,12 @@ def batch_file(folder: Path, **changes: Any) -> Path:
         ({"max_running": 0}, "max_running"),
         ({"reevaluate": ["z"]}, "unknown sample"),
         ({"reevaluate": "x"}, "must be a list"),
+        ({"transforms": "mirror_x"}, "must be a list"),
+        ({"transforms": []}, "transforms"),
+        ({"transforms": ["rotate"]}, "transforms"),
+        ({"transforms": ["mirror_x", "mirror_x"]}, "transforms"),
+        ({"reuse_runs": "b"}, "another batch"),
+        ({"reuse_runs": "../t02"}, "another batch"),
         ({"partition": "normal"}, "unknown key"),
     ],
 )
@@ -185,15 +219,18 @@ def test_commands_need_only_the_standard_library(tmp_path: Path) -> None:
         command = [sys.executable, "-S", "-B", "-m", "dataset.sample_spec", *args]
         return subprocess.run(command, cwd=TOOLS, capture_output=True, text=True, check=False)
 
-    batch, root = str(batch_file(tmp_path, reevaluate=["y"], max_running=2)), tmp_path / "root"
+    changes = {"reevaluate": ["y"], "transforms": ["mirror_z", "swap_xy"], "reuse_runs": "t", "max_running": 2}
+    batch, root = str(batch_file(tmp_path, **changes)), tmp_path / "root"
     assert dict(line.split("\t") for line in run("info", batch).stdout.splitlines()) == {
         "batch": "b",
         "ranks": "16",
         "time_limit": "04:00:00",
         "time_limit_s": "14400",
-        "mem_per_rank": "6G",
+        "mem_per_rank": "3G",
         "max_running": "2",
         "reevaluate": "y",
+        "transforms": "mirror_z swap_xy",
+        "reuse_runs": "t",
     }
     assert run("list", batch).stdout.splitlines() == ["x\t0.5", "y\t0.5"]
     assert run("verify", batch, str(root)).returncode == 0

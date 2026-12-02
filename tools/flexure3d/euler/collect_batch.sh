@@ -9,8 +9,9 @@
 #     (sacct_final.txt: submit, eligible, start and end time, elapsed and CPU
 #     time, peak memory, node, state; seff.txt if seff exists) and the features
 #     of their nodes, which name the CPU type (node_features.txt);
-#   - gathers the small text files, Slurm's own log files, the row, the discrete
-#     design's re-evaluation, run/to_final.npz and the newest run/cycle_*.npz;
+#   - gathers the small text files, Slurm's own log files, the row, the solved
+#     copies of the discrete design, run/to_final.npz and the newest
+#     run/cycle_*.npz;
 #   - adds the final accounting and the complete job logs to the sample's folder
 #     in the store, if it is there. A sample without a row is only put into the
 #     archive.
@@ -21,7 +22,7 @@
 # Usage (on a login node, after the jobs have finished; takes a minute):
 #   bash tools/flexure3d/euler/collect_batch.sh [options] BATCH
 #
-# BATCH is the name in the batch file, for example t02.
+# BATCH is the name in the batch file, for example t03.
 #
 # Options:
 #   --out FILE  archive to write (default: ~/<batch>_results.tar.gz); must not exist
@@ -92,7 +93,7 @@ while [[ $# -gt 0 ]]; do
 done
 [[ -n "$BATCH" ]] || {
   usage >&2
-  fx_die "give a batch name, for example t02"
+  fx_die "give a batch name, for example t03"
 }
 
 fx_load_env "$ENV_FILE" FLEXURE_SCRATCH FLEXURE_STORE
@@ -249,7 +250,8 @@ collect_one() { # ID
         { head -n 200 "$dir/$rel" && echo "[... cut by collect_batch.sh ...]" && tail -n 2000 "$dir/$rel"; } >"$a/$rel.headtail.txt"
       fi
     done < <(text_files "$dir")
-    for f in row.npz reeval/design_discrete.npz run/to_final.npz "run/$(newest_cycle "$dir/run")"; do
+    for f in row.npz plain/design_discrete.npz "$dir"/reeval/*/design_discrete.npz run/to_final.npz "run/$(newest_cycle "$dir/run")"; do
+      f="${f#"$dir"/}"
       if [[ -f "$dir/$f" ]]; then
         mkdir -p "$a/$(dirname "$f")"
         cp -p "$dir/$f" "$a/$f"
@@ -269,7 +271,7 @@ collect_one() { # ID
     done
     find "$a" -maxdepth 1 -type f \( -name 'job-*' -o -name 'slurm-*' \) -exec cp -p {} "$STORE/$id/" \;
   fi
-  printf '  %-12s %-14s jobs %s\n' "$id" "$(outcome_of "$dir")" "${jobs// /, }"
+  printf '  %-14s %-14s jobs %s\n' "$id" "$(outcome_of "$dir")" "${jobs// /, }"
 }
 
 echo "== collecting ${#S_ID[@]} sample(s) from $ROOT"
