@@ -48,7 +48,6 @@ source "$SCRIPT_DIR/common.sh"
 readonly MAX_RANKS=16
 readonly MAX_TIME_S=14400 # 4 h; a longer job also leaves the short partition
 readonly MAX_TASKS=10000  # Euler's MaxArraySize is 15000
-TOOLS_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 readonly JOB_SCRIPT="$SCRIPT_DIR/flexure_job.sh"
 
 # The help text is the comment block at the top of this file.
@@ -112,13 +111,16 @@ fx_load_env "$ENV_FILE" FLEXURE_ENGIBENCH_DIR FLEXURE_TO_FIXTURES_DIR FIREDRAKE_
 for var in SBATCH_ACCOUNT SBATCH_PARTITION SBATCH_CONSTRAINT; do
   [[ -z "${!var:-}" ]] || fx_die "$var is set in your shell; sbatch would apply it to every job. Unset it (unset $var) and run this again."
 done
-for tool in sbatch squeue python3 git date; do
+for tool in sbatch squeue python3 git date mktemp; do
   command -v "$tool" >/dev/null 2>&1 || fx_die "required tool '$tool' not found on PATH (run this on a login node)"
 done
 
 # ---------------------------------------------------------------- the batch file
 # sample_spec.py needs only the standard library, so the login node's Python can run it.
-spec_py() { (cd "$TOOLS_DIR" && PYTHONDONTWRITEBYTECODE=1 python3 -m dataset.sample_spec "$@"); }
+CODE="$(mktemp -d)"
+trap 'rm -rf "$CODE"' EXIT
+fx_stage_code "$CODE"
+spec_py() { (cd "$CODE" && PYTHONDONTWRITEBYTECODE=1 python3 -m dataset.sample_spec "$@"); }
 
 INFO="$(spec_py info "$BATCH_FILE")" || fx_die "the batch file was refused (message above)"
 BATCH=""
@@ -235,7 +237,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   echo "== dry run: nothing is created or submitted"
 else
   [[ ! -e "$SUBMISSION" ]] || fx_die "$SUBMISSION exists already; wait a second and run this again"
-  mkdir -p "$SUBMISSION/code/dataset" "$ROOT/logs" "$STORE"
+  mkdir -p "$SUBMISSION/code" "$ROOT/logs" "$STORE"
   if [[ ${#TODO_ID[@]} -gt 0 ]]; then
     spec_py write "$BATCH_FILE" "$ROOT" "${TODO_ID[@]}" >"$SUBMISSION/samples.txt" ||
       fx_die "the sample folders could not be written (message above); nothing was submitted"
@@ -253,7 +255,7 @@ else
       mv "$ROOT/$id/.run.copy" "$ROOT/$id/run"
     done
   fi
-  cp "$TOOLS_DIR"/dataset/*.py "$SUBMISSION/code/dataset/"
+  fx_stage_code "$SUBMISSION/code"
   cp "$BATCH_FILE" "$SUBMISSION/batch.json"
   {
     printf 'batch=%s\nsubmitted_utc=%s\n' "$BATCH" "$STAMP"

@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
+from engibench.problems.flexure3d.model.settings import MOTIONS
 from tools.flexure3d.dataset import sampler
 from tools.flexure3d.dataset.sample_spec import class_name
 from tools.flexure3d.dataset.sample_spec import load_batch
-from tools.flexure3d.dataset.sample_spec import MOTIONS
 from tools.flexure3d.dataset.sample_spec import SampleSpec
 from tools.flexure3d.dataset.sample_spec import SpecError
 from tools.flexure3d.dataset.sampler import batch_text

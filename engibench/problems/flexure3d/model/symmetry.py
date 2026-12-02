@@ -15,7 +15,7 @@ from typing import Any, TYPE_CHECKING
 
 import numpy as np
 
-from .sample_spec import SWAP_XY
+from engibench.problems.flexure3d.model.settings import SWAP_XY
 
 if TYPE_CHECKING:
     from collections.abc import Mapping

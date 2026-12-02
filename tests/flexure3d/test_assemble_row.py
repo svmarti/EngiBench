@@ -9,6 +9,9 @@ import numpy as np
 import numpy.typing as npt
 import pytest
 
+from engibench.problems.flexure3d.model.settings import MOTIONS
+from engibench.problems.flexure3d.model.settings import TRANSFORMS
+from engibench.problems.flexure3d.model.symmetry import transform_design
 from tests.flexure3d.conftest import DATA
 from tools.flexure3d.dataset import assemble_row as module
 from tools.flexure3d.dataset import reevaluate
@@ -18,10 +21,7 @@ from tools.flexure3d.dataset.assemble_row import ROW_FIELDS
 from tools.flexure3d.dataset.assemble_row import RowError
 from tools.flexure3d.dataset.assemble_row import run_state
 from tools.flexure3d.dataset.assemble_row import write_row
-from tools.flexure3d.dataset.sample_spec import MOTIONS
 from tools.flexure3d.dataset.sample_spec import SampleSpec
-from tools.flexure3d.dataset.sample_spec import TRANSFORMS
-from tools.flexure3d.dataset.symmetry import transform_design
 
 Change = Callable[[dict[str, Any]], object]
 

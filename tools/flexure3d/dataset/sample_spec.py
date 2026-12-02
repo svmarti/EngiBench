@@ -33,8 +33,9 @@ read from a JSON file (`load_batch`):
 A sample needs `sample_id` and `caps`; the other `SampleSpec` fields are listed
 only where they differ from the production default.
 
-This module needs only the standard library, because `submit_batch.sh` runs it
-with the login node's bare Python:
+This module and the one with the settings need only the standard library, because
+`submit_batch.sh` runs them with the login node's bare Python. It puts both into a
+folder of their own (`stage_code` in common.sh), so EngiBench itself is not imported:
 
     python3 -m dataset.sample_spec info BATCH.json
     python3 -m dataset.sample_spec list BATCH.json
@@ -58,61 +59,23 @@ import re
 import sys
 from typing import Any, TYPE_CHECKING
 
+from engibench.problems.flexure3d.model.settings import filter_radius
+from engibench.problems.flexure3d.model.settings import INACTIVE_CAP
+from engibench.problems.flexure3d.model.settings import LINEAR_SETTINGS
+from engibench.problems.flexure3d.model.settings import MOTIONS
+from engibench.problems.flexure3d.model.settings import PRODUCTION_SETTINGS
+from engibench.problems.flexure3d.model.settings import run_file
+from engibench.problems.flexure3d.model.settings import SECTIONS
+from engibench.problems.flexure3d.model.settings import SWAP_XY
+from engibench.problems.flexure3d.model.settings import TRANSFORMS
+
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
 
-MOTIONS = ("tx", "ty", "tz", "rx", "ry", "rz")
 REGIMES = ("linear", "finite")
 INITIAL_DESIGNS = ("solid", "uniform", "hollow_cube", "random")
 
-SWAP_XY = {"tx": "ty", "ty": "tx", "rx": "ry", "ry": "rx"}
-"""What becomes of a motion when x and y are exchanged; tz and rz stay."""
-
-TRANSFORMS = ("mirror_x", "mirror_y", "mirror_z", "swap_xy")
-"""The symmetries of the cube under which a design can be solved again (`symmetry.py`)."""
-
-CUBE_SIZE_MM = 40.0
-FILTER_RADIUS_MM = 4.0
-"""Physical filter radius; flexure_to wants it in elements, so it scales with n."""
-
-INACTIVE_CAP = 0.05
-"""Filler for the caps of the stiff motions (flexure_to's default; not active)."""
-
-PRODUCTION_SETTINGS: dict[str, Any] = {
-    "material.preset": "fibreflex40d",
-    # Every motion is loaded to the same fixed amplitude in every cycle: the
-    # target equals flexure_to's cycle-1 load, and the climb is off.
-    "motion.translation_load_mm": 2.0,
-    "motion.rotation_load_rad": 0.1,
-    "motion.ceiling_climb_trans_mm": 0.0,
-    "motion.ceiling_climb_rot_rad": 0.0,
-    # Load reductions after a failed solve stay enabled; the row counts them.
-    "motion.ceiling_reduce_trans_mm": 0.5,
-    "motion.ceiling_reduce_rot_rad": 0.02,
-    "motion.ceiling_floor_trans_mm": 0.0,
-    "motion.ceiling_floor_rot_rad": 0.0,
-    "motion.w0_grid_rot_rad": 0.02,
-}
-"""The decided production settings that differ from flexure_to 1.5.2's defaults.
-
-The ones that depend on the request (mesh, filter radius, caps, cycles) are in
-`run_settings`, the ones that depend on the regime in `_REGIME_SETTINGS`.
-"""
-
-_REGIME_SETTINGS: dict[str, dict[str, Any]] = {
-    "linear": {
-        "material.geometric_nonlinear": False,
-        "material.material_nonlinear": False,
-        # One load increment per motion. The response is proportional to the load,
-        # so flexure_to's five increments give the same result for more time. It
-        # still halves the increment when a solve fails.
-        "solver.ramp_dt0": 1.0,
-        "solver.ramp_dt_max": 1.0,
-    },
-    "finite": {},
-}
-
-_SECTIONS = ("mesh", "material", "motion", "optimise", "solver")
+_REGIME_SETTINGS: dict[str, dict[str, Any]] = {"linear": LINEAR_SETTINGS, "finite": {}}
 
 _REQUEST_KEYS = frozenset(
     {
@@ -221,8 +184,8 @@ class SampleSpec:
         for key in self.overrides:
             section, _, setting = str(key).partition(".")
             _require(
-                section in _SECTIONS and setting,
-                where + f"override {key!r} is not of the form section.setting with a section from {_SECTIONS}",
+                section in SECTIONS and setting,
+                where + f"override {key!r} is not of the form section.setting with a section from {SECTIONS}",
             )
             _require(key not in _REQUEST_KEYS, where + f"override {key!r} belongs to a spec field; set that field instead")
             _require(
@@ -262,7 +225,7 @@ class SampleSpec:
         """
         settings: dict[str, Any] = {
             "mesh.n": self.n,
-            "mesh.filter_radius": FILTER_RADIUS_MM * self.n / CUBE_SIZE_MM,
+            "mesh.filter_radius": filter_radius(self.n),
             "motion.compliant_dofs": list(self.compliant),
             "optimise.se_constraints": [self.caps.get(m, INACTIVE_CAP) for m in MOTIONS],
             "optimise.n_cycles": self.cycles,
@@ -287,14 +250,8 @@ class SampleSpec:
 
     def run_file(self) -> str:
         """The flexure_to run file (YAML) for this sample."""
-        lines = [f"# Sample {self.sample_id}, written by sample_spec.py. Settings not listed keep flexure_to's defaults."]
-        settings = self.run_settings()
-        for section in _SECTIONS:
-            entries = {key.partition(".")[2]: value for key, value in settings.items() if key.startswith(section + ".")}
-            if entries:
-                lines.append(f"{section}:")
-                lines.extend(f"  {name}: {_yaml(value)}" for name, value in entries.items())
-        return "\n".join(lines) + "\n"
+        comment = f"Sample {self.sample_id}, written by sample_spec.py. Settings not listed keep flexure_to's defaults."
+        return run_file(self.run_settings(), comment)
 
     def to_dict(self) -> dict[str, Any]:
         """The spec as JSON data, without the fields that have their default."""
@@ -328,27 +285,6 @@ def as_floats(value: Any) -> Any:
     if isinstance(value, int) and not isinstance(value, bool):
         return float(value)
     return value
-
-
-def _yaml(value: Any) -> str:
-    """One value in YAML flow style, as flexure_to's YAML 1.1 loader reads it back."""
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, float):
-        _require(math.isfinite(value), f"a setting must be finite, got {value!r}")
-        text = repr(value)
-        # YAML 1.1 reads 1e-06 as text: the mantissa needs a decimal point.
-        mantissa, exponent, power = text.partition("e")
-        return f"{mantissa}.0e{power}" if exponent and "." not in mantissa else text
-    if isinstance(value, int):
-        return str(value)
-    if isinstance(value, str):
-        return json.dumps(value)
-    if isinstance(value, list | tuple):
-        return "[" + ", ".join(_yaml(item) for item in value) + "]"
-    if isinstance(value, dict):
-        return "{" + ", ".join(f"{json.dumps(str(key))}: {_yaml(item)}" for key, item in value.items()) + "}"
-    raise SpecError(f"cannot write {value!r} into a run file")
 
 
 @dataclass(frozen=True)

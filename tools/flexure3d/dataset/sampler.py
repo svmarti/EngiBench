@@ -46,9 +46,10 @@ from pathlib import Path
 import sys
 from typing import Any, TYPE_CHECKING
 
+from engibench.problems.flexure3d.model.settings import MOTIONS
+
 from .sample_spec import Batch
 from .sample_spec import class_name
-from .sample_spec import MOTIONS
 from .sample_spec import SampleSpec
 from .sample_spec import SpecError
 

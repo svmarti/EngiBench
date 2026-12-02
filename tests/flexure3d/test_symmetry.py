@@ -3,11 +3,11 @@ import math
 import numpy as np
 import pytest
 
-from tools.flexure3d.dataset.sample_spec import MOTIONS
-from tools.flexure3d.dataset.sample_spec import TRANSFORMS
-from tools.flexure3d.dataset.symmetry import self_correlation
-from tools.flexure3d.dataset.symmetry import transform_design
-from tools.flexure3d.dataset.symmetry import transform_response
+from engibench.problems.flexure3d.model.settings import MOTIONS
+from engibench.problems.flexure3d.model.settings import TRANSFORMS
+from engibench.problems.flexure3d.model.symmetry import self_correlation
+from engibench.problems.flexure3d.model.symmetry import transform_design
+from engibench.problems.flexure3d.model.symmetry import transform_response
 
 
 def test_a_marked_cell_moves_as_the_names_say() -> None:

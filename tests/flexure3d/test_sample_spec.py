@@ -240,12 +240,26 @@ def test_a_changed_request_under_the_same_id_is_refused(tmp_path: Path) -> None:
 
 
 def test_commands_need_only_the_standard_library(tmp_path: Path) -> None:
-    """The submit script runs this module with the bare Python of a login node."""
+    """The submit script runs a copy of this module with the bare Python of a login node."""
+    stage = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1/euler/common.sh" && fx_stage_code "$2"',
+            "-",
+            TOOLS.as_posix(),
+            (tmp_path / "code").as_posix(),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert stage.returncode == 0, stage.stderr
 
     def run(*args: str) -> "subprocess.CompletedProcess[str]":
         # -S leaves out the installed packages.
         command = [sys.executable, "-S", "-B", "-m", "dataset.sample_spec", *args]
-        return subprocess.run(command, cwd=TOOLS, capture_output=True, text=True, check=False)
+        return subprocess.run(command, cwd=tmp_path / "code", capture_output=True, text=True, check=False)
 
     changes = {"reevaluate": ["y"], "transforms": ["mirror_z", "swap_xy"], "reuse_runs": "t", "max_running": 2}
     batch, root = str(batch_file(tmp_path, **changes)), tmp_path / "root"

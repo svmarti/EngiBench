@@ -1,8 +1,8 @@
 from pathlib import Path
 
+from engibench.problems.flexure3d.model.settings import TRANSFORMS
 from tools.flexure3d.dataset import sample_spec
 from tools.flexure3d.dataset.sample_spec import load_batch
-from tools.flexure3d.dataset.sample_spec import TRANSFORMS
 
 BATCH = load_batch(Path(sample_spec.__file__).parents[1] / "specs" / "t03.json")
 

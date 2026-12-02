@@ -58,14 +58,15 @@ from typing import Any, TYPE_CHECKING
 
 import numpy as np
 
+from engibench.problems.flexure3d.model.settings import MOTIONS
+from engibench.problems.flexure3d.model.settings import TRANSFORMS
+from engibench.problems.flexure3d.model.symmetry import self_correlation
+
 from .sample_spec import as_floats
 from .sample_spec import class_name
 from .sample_spec import load_spec
-from .sample_spec import MOTIONS
 from .sample_spec import SampleSpec
 from .sample_spec import SpecError
-from .sample_spec import TRANSFORMS
-from .symmetry import self_correlation
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence

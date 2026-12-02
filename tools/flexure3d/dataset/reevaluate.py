@@ -45,6 +45,11 @@ from typing import Any, TYPE_CHECKING
 
 import numpy as np
 
+from engibench.problems.flexure3d.model.settings import MOTIONS
+from engibench.problems.flexure3d.model.settings import TRANSFORMS
+from engibench.problems.flexure3d.model.symmetry import transform_design
+from engibench.problems.flexure3d.model.symmetry import transform_response
+
 from .assemble_row import DESIGN_FILE
 from .assemble_row import evaluated_designs
 from .assemble_row import load_row
@@ -52,11 +57,7 @@ from .assemble_row import PLAIN_DIR
 from .assemble_row import read_json
 from .assemble_row import RowError
 from .sample_spec import load_spec
-from .sample_spec import MOTIONS
 from .sample_spec import SpecError
-from .sample_spec import TRANSFORMS
-from .symmetry import transform_design
-from .symmetry import transform_response
 
 if TYPE_CHECKING:
     from collections.abc import Sequence

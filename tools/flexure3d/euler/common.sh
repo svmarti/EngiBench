@@ -44,6 +44,21 @@ fx_batch_root() {
   STORE="$FLEXURE_STORE/$1"
 }
 
+# fx_stage_code DIR: copy the dataset package into DIR, with the two modules of the
+# problem package that it uses. `cd DIR && python3 -m dataset.<module>` then works
+# without EngiBench's dependencies, which neither the login nodes nor the container
+# have: the package engibench in DIR is empty apart from these two modules.
+fx_stage_code() {
+  local dir="$1" tools model=engibench/problems/flexure3d/model package
+  tools="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  mkdir -p "$dir/dataset" "$dir/$model"
+  cp "$tools"/dataset/*.py "$dir/dataset/"
+  cp "$tools/../../$model/settings.py" "$tools/../../$model/symmetry.py" "$dir/$model/"
+  for package in engibench engibench/problems engibench/problems/flexure3d "$model"; do
+    : >"$dir/$package/__init__.py"
+  done
+}
+
 # fx_read_jobs FILE: fill the arrays J_ID, J_JOB, J_RUNDIR from jobs.tsv
 # (columns: submitted_utc id job_id ranks mem_per_cpu time_limit cutoffs run_dir).
 # Every array task has its own line, with its job id in the form 123_4. A sample

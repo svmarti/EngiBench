@@ -38,6 +38,11 @@ PROBLEM_TEST_POLICIES = {
         exercise_optimization=False,
         optimization_reason="optimization is not part of the shared Airfoil smoke test",
     ),
+    "problems.flexure3d.v0.Flexure3D": ProblemTestPolicy(
+        exercise_optimization=False,
+        optimization_reason="one topology optimization takes several CPU-hours",
+        slow=True,
+    ),
     "problems.mto2d.v0.MTO2D": ProblemTestPolicy(
         exercise_optimization=False,
         optimization_reason="the external 200-step optimization is too expensive for the shared smoke test",
