@@ -15,13 +15,14 @@ from typing import Any, TYPE_CHECKING
 
 import numpy as np
 
+from .sample_spec import SWAP_XY
+
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
     import numpy.typing as npt
 
 _MIRROR_AXIS = {"mirror_x": 2, "mirror_y": 1, "mirror_z": 0}
-_SWAPPED = {"tx": "ty", "ty": "tx", "rx": "ry", "ry": "rx"}
 
 
 def transform_design(design: npt.NDArray[Any], name: str) -> npt.NDArray[Any]:
@@ -34,7 +35,7 @@ def transform_design(design: npt.NDArray[Any], name: str) -> npt.NDArray[Any]:
 def transform_response(values: Mapping[str, Any], name: str) -> dict[str, Any]:
     """The response the image must have, from the one of the original (motion -> value)."""
     if name == "swap_xy":
-        return {motion: values[_SWAPPED.get(motion, motion)] for motion in values}
+        return {motion: values[SWAP_XY.get(motion, motion)] for motion in values}
     if name not in _MIRROR_AXIS:
         raise KeyError(name)
     return dict(values)

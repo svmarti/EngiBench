@@ -27,6 +27,11 @@
 # Options:
 #   --out FILE  archive to write (default: ~/<batch>_results.tar.gz); must not exist
 #   --partial   collect although some jobs are still queued or running
+#   --no-snapshots
+#               leave flexure_to's densities out (run/to_final.npz, run/cycle_*.npz,
+#               and the solved copies of the discrete design, which repeat the one
+#               in the row). The archive then has the rows, the text files and the
+#               accounting. The evaluated snapshots stay in the store
 #   --dry-run   list the samples, their folders and sizes; write nothing
 #   --env FILE  environment file (default: $FLEXURE_ENV_FILE if set, else
 #               ~/.config/flexure3d/euler_env)
@@ -53,6 +58,7 @@ usage() { awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "${BASH_SOURC
 
 DRY_RUN=0
 PARTIAL=0
+SNAPSHOTS=1
 OUT=""
 BATCH=""
 ENV_FILE="${FLEXURE_ENV_FILE:-${HOME:-}/.config/flexure3d/euler_env}"
@@ -64,6 +70,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --partial)
       PARTIAL=1
+      shift
+      ;;
+    --no-snapshots)
+      SNAPSHOTS=0
       shift
       ;;
     --out)
@@ -212,7 +222,7 @@ mkdir -p "$A/submissions"
 printf '%s\n' "$SIZE_HEADER" >"$A/sizes.tsv"
 
 collect_one() { # ID
-  local id="$1" dir="${S_DIR[$1]}" a="$A/$1" jobs="${S_JOBS[$1]}" job rel f node
+  local id="$1" dir="${S_DIR[$1]}" a="$A/$1" jobs="${S_JOBS[$1]}" job rel f node arrays
   mkdir -p "$a"
   size_row "$id" >>"$A/sizes.tsv"
 
@@ -250,7 +260,11 @@ collect_one() { # ID
         { head -n 200 "$dir/$rel" && echo "[... cut by collect_batch.sh ...]" && tail -n 2000 "$dir/$rel"; } >"$a/$rel.headtail.txt"
       fi
     done < <(text_files "$dir")
-    for f in row.npz plain/design_discrete.npz "$dir"/reeval/*/design_discrete.npz run/to_final.npz "run/$(newest_cycle "$dir/run")"; do
+    arrays=(row.npz)
+    if [[ "$SNAPSHOTS" -eq 1 ]]; then
+      arrays+=(plain/design_discrete.npz "$dir"/reeval/*/design_discrete.npz run/to_final.npz "run/$(newest_cycle "$dir/run")")
+    fi
+    for f in "${arrays[@]}"; do
       f="${f#"$dir"/}"
       if [[ -f "$dir/$f" ]]; then
         mkdir -p "$a/$(dirname "$f")"
@@ -271,7 +285,7 @@ collect_one() { # ID
     done
     find "$a" -maxdepth 1 -type f \( -name 'job-*' -o -name 'slurm-*' \) -exec cp -p {} "$STORE/$id/" \;
   fi
-  printf '  %-14s %-14s jobs %s\n' "$id" "$(outcome_of "$dir")" "${jobs// /, }"
+  printf '  %-22s %-14s jobs %s\n' "$id" "$(outcome_of "$dir")" "${jobs// /, }"
 }
 
 echo "== collecting ${#S_ID[@]} sample(s) from $ROOT"

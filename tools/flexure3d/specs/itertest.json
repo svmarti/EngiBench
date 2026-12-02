@@ -1,0 +1,30 @@
+{
+  "batch": "itertest",
+  "max_running": 4,
+  "log_linear_solves": true,
+  "samples": [
+    {
+      "sample_id": "X1",
+      "caps": {"rx": 0.1, "rz": 0.1},
+      "note": "The request of rx-rz-c10 in t03, which stopped at cycle 66. Does it stop there again?"
+    },
+    {
+      "sample_id": "X2",
+      "caps": {"rx": 0.1, "rz": 0.1},
+      "overrides": {"solver.linear_max_it": 1000},
+      "note": "X1 with 1000 instead of 300 iterations per linear solve."
+    },
+    {
+      "sample_id": "X3",
+      "caps": {"tz": 0.05},
+      "overrides": {"solver.linear_max_it": 1000},
+      "note": "The request of tz-c05 in t03, which stopped at cycle 65, with the higher limit."
+    },
+    {
+      "sample_id": "X4",
+      "caps": {"rx": 0.1},
+      "overrides": {"solver.linear_max_it": 1000},
+      "note": "The request of rx-c10 in t03, which finished with 300. Is the result the same?"
+    }
+  ]
+}

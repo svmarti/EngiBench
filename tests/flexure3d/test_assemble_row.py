@@ -104,7 +104,7 @@ def test_row_of_a_finished_run(sample: Path, spec: SampleSpec) -> None:
     assert s["cap_excess_continuous_tz"] == pytest.approx(0.0126, abs=1e-4)
     assert s["cap_excess_discrete_tz"] == pytest.approx(0.6)
     assert [s[f"cap_met_{r}_tz"] for r in ("continuous", "discrete", "export")] == [True, False, False]
-    assert s["request_id"] == spec.request_id
+    assert (s["request_id"], s["compliant_class"], s["block"]) == (spec.request_id, "tz", None)
     assert json.loads(s["resolved_settings"])["solver.ramp_dt0"] == 0.125  # noqa: PLR2004
     assert json.loads(s["resolved_settings"])["optimise.move_limit"] == 0.2  # noqa: PLR2004
     assert all(-1 <= s[f"symmetry_{name}"] < 1 for name in TRANSFORMS)

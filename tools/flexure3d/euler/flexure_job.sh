@@ -59,6 +59,7 @@
 #   FX_TRANSFORMS    the images a re-evaluation solves, separated by spaces
 #   FX_RANKS         MPI ranks for every solve
 #   FX_TIME_LIMIT_S  the job's time limit in seconds
+#   FX_LOG_SOLVES    1: print the iterations of every forward solve (default 0)
 #   FIREDRAKE_SIF, FLEXURE_TO_FIXTURES_DIR, FLEXURE_SCRATCH  from the env file
 #
 # Exit status: 0 if the row (or the comparison) exists at the end, 1 if not,
@@ -227,6 +228,20 @@ on_term() {
 trap cleanup EXIT
 trap on_term TERM
 trap 'exit 130' INT
+
+# ---------------------------------------------------------------- iterations of the linear solves
+# flexure_to does not record them. PETSc prints them itself, for the solvers whose
+# option prefix is named, and takes options from the environment. Firedrake numbers
+# its solvers in the order of their creation, and flexure_to creates the six forward
+# solvers of a model first (the evaluation has two models, so 12). The lines look like
+#   Linear firedrake_2_ solve converged due to CONVERGED_RTOL iterations 87
+# Adjoint solvers are created anew in every cycle; only a few of the first cycle appear.
+if [[ "${FX_LOG_SOLVES:-0}" == 1 ]]; then
+  for k in {0..11}; do
+    PETSC_OPTIONS="${PETSC_OPTIONS:+$PETSC_OPTIONS }-firedrake_${k}_ksp_converged_reason"
+  done
+  export PETSC_OPTIONS
+fi
 
 # ---------------------------------------------------------------- container launches
 # The launch of the 16 Nov reference run: flexure_to is imported from the clone,

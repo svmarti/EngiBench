@@ -17,9 +17,7 @@ from tools.flexure3d.dataset.sample_spec import write_sample
 
 TOOLS = Path(sample_spec.__file__).parents[1]
 BATCH_FILES = sorted((TOOLS / "specs").glob("*.json"))
-COMMITTED = [
-    pytest.param(spec, id=f"{path.stem}-{spec.sample_id}") for path in BATCH_FILES for spec in load_batch(path).samples
-]
+COMMITTED = [pytest.param(path, id=path.stem) for path in BATCH_FILES]
 
 
 def clone_python(clone: Path, *args: str) -> "subprocess.CompletedProcess[str]":
@@ -48,8 +46,8 @@ def test_one_load_increment_is_the_default_of_the_linear_regime_only() -> None:
 
 def test_the_request_id_ignores_the_name_and_nothing_else() -> None:
     x = SampleSpec("x", {"tz": 0.05})
-    # The same request: another name, a note, and a default spelled out.
-    same = SampleSpec("y", {"tz": 0.05}, overrides={"solver.ramp_dt0": 1}, note="n")
+    # The same request: another name, a block, a note, and a default spelled out.
+    same = SampleSpec("y", {"tz": 0.05}, overrides={"solver.ramp_dt0": 1}, block=3, note="n")
     assert x.request_id == same.request_id
     others = [
         SampleSpec("x", {"tz": 0.06}),
@@ -93,6 +91,8 @@ def test_filter_radius_keeps_its_physical_size(n: int, elements: float) -> None:
         {"initial_design": "random"},
         {"seed": 3},
         {"cutoff": 1.0},
+        {"block": 0},
+        {"block": "1"},
         {"overrides": {"ramp_dt0": 1.0}},
         {"overrides": {"mesh.n": 16}},
         {"overrides": {"optimise.n_cycles": 5}},
@@ -106,7 +106,14 @@ def test_bad_specs_are_refused(fields: dict[str, Any]) -> None:
 
 def test_json_round_trip() -> None:
     spec = SampleSpec(
-        "x", {"tx": 0.1}, initial_design="random", seed=7, cutoff=0.45, overrides={"solver.ramp_dt0": 1.0}, note="n"
+        "x",
+        {"tx": 0.1},
+        initial_design="random",
+        seed=7,
+        cutoff=0.45,
+        overrides={"solver.ramp_dt0": 1.0},
+        block=2,
+        note="n",
     )
     data = json.loads(json.dumps(spec.to_dict()))
     assert SampleSpec.from_dict(data) == spec
@@ -117,10 +124,19 @@ def test_json_round_trip() -> None:
         SampleSpec.from_dict({"sample_id": "x"})
 
 
-@pytest.mark.parametrize("spec", COMMITTED)
-def test_run_file_states_the_settings(spec: SampleSpec) -> None:
+def test_the_summary_names_what_is_not_a_default() -> None:
+    assert SampleSpec("x", {"tz": 0.05}).summary == "tz=0.05"
+    spec = SampleSpec(
+        "x", {"rz": 0.2, "tx": 0.1}, n=16, initial_design="random", seed=7, overrides={"solver.linear_max_it": 9}
+    )
+    assert spec.summary == "tx=0.1 rz=0.2, random start, seed 7, n=16, solver.linear_max_it=9"
+
+
+@pytest.mark.parametrize("batch_file", COMMITTED)
+def test_run_files_state_the_settings(batch_file: Path) -> None:
     yaml = pytest.importorskip("yaml")
-    assert flat(yaml.safe_load(spec.run_file())) == spec.run_settings()
+    for spec in load_batch(batch_file).samples:
+        assert flat(yaml.safe_load(spec.run_file())) == spec.run_settings()
 
 
 def test_small_numbers_survive_yaml() -> None:
@@ -139,11 +155,22 @@ def test_b1_asks_for_the_settings_of_the_timing_run() -> None:
 
 
 # ---------------------------------------------------------------- against flexure_to
-@pytest.mark.parametrize("spec", COMMITTED)
-def test_run_file_passes_the_check_of_flexure_to(spec: SampleSpec, to_fixtures: Path, tmp_path: Path) -> None:
-    write_sample(spec, tmp_path)
-    result = clone_python(to_fixtures, "-m", "flexure_to.cli", "check", str(tmp_path / "input.yaml"))
-    assert result.returncode == 0, result.stdout + result.stderr
+@pytest.mark.parametrize("batch_file", COMMITTED)
+def test_run_files_pass_the_check_of_flexure_to(batch_file: Path, to_fixtures: Path, tmp_path: Path) -> None:
+    samples = load_batch(batch_file).samples
+    for spec in samples:
+        write_sample(spec, tmp_path / spec.sample_id)
+    # One process for all files: it takes a second to start.
+    code = (
+        "import contextlib, io, sys; from flexure_to import cli\n"
+        "for path in sys.argv[1:]:\n"
+        "    with contextlib.redirect_stdout(io.StringIO()):\n"
+        "        code = cli.main(['check', path])\n"
+        "    print(code)"
+    )
+    files = [str(tmp_path / spec.sample_id / "input.yaml") for spec in samples]
+    result = clone_python(to_fixtures, "-c", code, *files)
+    assert result.stdout.split() == ["0"] * len(samples), result.stderr
 
 
 def test_b1_resolves_to_the_timing_run(to_fixtures: Path, tmp_path: Path) -> None:
@@ -180,6 +207,7 @@ def batch_file(folder: Path, **changes: Any) -> Path:
         ({"time_limit": "4h"}, "time_limit"),
         ({"mem_per_rank": "6 GB"}, "mem_per_rank"),
         ({"max_running": 0}, "max_running"),
+        ({"log_linear_solves": 1}, "log_linear_solves"),
         ({"reevaluate": ["z"]}, "unknown sample"),
         ({"reevaluate": "x"}, "must be a list"),
         ({"transforms": "mirror_x"}, "must be a list"),
@@ -228,11 +256,12 @@ def test_commands_need_only_the_standard_library(tmp_path: Path) -> None:
         "time_limit_s": "14400",
         "mem_per_rank": "3G",
         "max_running": "2",
+        "log_linear_solves": "0",
         "reevaluate": "y",
         "transforms": "mirror_z swap_xy",
         "reuse_runs": "t",
     }
-    assert run("list", batch).stdout.splitlines() == ["x\t0.5", "y\t0.5"]
+    assert run("list", batch).stdout.splitlines() == ["x\t0.5\ttz=0.05", "y\t0.5\trx=0.1"]
     assert run("verify", batch, str(root)).returncode == 0
     assert run("write", batch, str(root), "y").stdout.splitlines() == ["y\tnew"]
     assert [p.name for p in root.iterdir()] == ["y"]

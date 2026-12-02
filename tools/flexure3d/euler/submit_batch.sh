@@ -129,6 +129,7 @@ MEM=""
 REEVALUATE=""
 TRANSFORMS=""
 REUSE=""
+LOG_SOLVES=0
 while IFS=$'\t' read -r name value; do
   case "$name" in
     batch) BATCH="$value" ;;
@@ -140,6 +141,7 @@ while IFS=$'\t' read -r name value; do
     reevaluate) REEVALUATE="$value" ;;
     transforms) TRANSFORMS="$value" ;;
     reuse_runs) REUSE="$value" ;;
+    log_linear_solves) LOG_SOLVES="$value" ;;
   esac
 done <<<"$INFO"
 [[ "$RANKS" -le "$MAX_RANKS" ]] || fx_die "the batch asks for $RANKS ranks; more than $MAX_RANKS is not agreed"
@@ -148,11 +150,12 @@ done <<<"$INFO"
 fx_batch_root "$BATCH"
 
 S_ID=()
-declare -A CUTOFF_OF=()
+declare -A CUTOFF_OF=() REQUEST_OF=()
 LISTING="$(spec_py list "$BATCH_FILE")" || fx_die "the batch file was refused (message above)"
-while IFS=$'\t' read -r id cutoff; do
+while IFS=$'\t' read -r id cutoff request; do
   S_ID+=("$id")
   CUTOFF_OF["$id"]="$cutoff"
+  REQUEST_OF["$id"]="$request"
 done <<<"$LISTING"
 for dir in "$ROOT" "$STORE"; do
   spec_py verify "$BATCH_FILE" "$dir" || fx_die "the batch file contradicts samples that exist already (message above)"
@@ -199,7 +202,7 @@ for id in "${S_ID[@]}"; do
       state="submit: new"
     fi
   fi
-  printf '   %-14s %s\n' "$id" "$state"
+  printf '   %-22s %s  [%s]\n' "$id" "$state" "${REQUEST_OF[$id]}"
 done
 [[ ${#TODO_ID[@]} -le "$MAX_TASKS" ]] || fx_die "${#TODO_ID[@]} tasks are more than one array can hold ($MAX_TASKS). Split the batch file."
 
@@ -216,8 +219,9 @@ for id in $REEVALUATE; do
   else
     state="left out: the sample has no row yet"
   fi
-  printf '   %-14s re-evaluation (%s): %s\n' "$id" "$TRANSFORMS" "$state"
+  printf '   %-22s re-evaluation (%s): %s\n' "$id" "$TRANSFORMS" "$state"
 done
+printf '== %d of %d sample(s) to submit, %d re-evaluation(s)\n' "${#TODO_ID[@]}" "${#S_ID[@]}" "${#RE_ID[@]}"
 if [[ ${#TODO_ID[@]} -eq 0 && ${#RE_ID[@]} -eq 0 ]]; then
   echo "nothing to submit."
   exit 0
@@ -257,6 +261,7 @@ else
     printf 'engibench_commit=%s\n' "$(git -C "$SCRIPT_DIR" describe --always --dirty --exclude '*' 2>/dev/null || echo '?')"
     printf 'to_fixtures=%s\n' "$(git --no-optional-locks -C "$FLEXURE_TO_FIXTURES_DIR" describe --tags --always --dirty 2>/dev/null || echo '?')"
     printf 'image=%s\n' "$FIREDRAKE_SIF"
+    printf 'log_linear_solves=%s\n' "$LOG_SOLVES"
   } >"$SUBMISSION/submit.txt"
 fi
 
@@ -278,7 +283,7 @@ submit_array() {
     --time="$time" --output="$ROOT/logs/slurm-%A_%a.out" --error="$ROOT/logs/slurm-%A_%a.err")
   [[ -z "$dependency" ]] || args+=(--dependency="afterany:$dependency")
   envs=(FX_MODE="$mode" FX_SUBMISSION="$SUBMISSION" FX_TASKS="$tasks" FX_BATCH_DIR="$ROOT" FX_STORE_DIR="$STORE"
-    FX_TRANSFORMS="$TRANSFORMS" FX_RANKS="$RANKS" FX_TIME_LIMIT_S="$time_s")
+    FX_TRANSFORMS="$TRANSFORMS" FX_RANKS="$RANKS" FX_TIME_LIMIT_S="$time_s" FX_LOG_SOLVES="$LOG_SOLVES")
   printf -- '-- %s array: %d task(s), at most %s at once: %s\n' "$mode" "${#ids[@]}" "$MAX_RUNNING" "${ids[*]}"
   printf '   command  env'
   printf ' %q' "${envs[@]}" sbatch --export=ALL "${args[@]}" "$JOB_SCRIPT"

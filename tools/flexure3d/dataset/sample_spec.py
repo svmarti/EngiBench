@@ -17,6 +17,8 @@ read from a JSON file (`load_batch`):
       "time_limit": "04:00:00",        per array task (default 04:00:00)
       "mem_per_rank": "3G",            (default 3G)
       "max_running": 20,               array tasks running at once (default 4)
+      "log_linear_solves": true,       print the iterations of every forward solve
+                                       into the job log (default false)
       "reevaluate": ["tz-c05"],        samples whose discrete design is solved again
                                        as mirrored and swapped copies
       "transforms": ["mirror_x"],      which copies (default: all of TRANSFORMS)
@@ -57,11 +59,14 @@ import sys
 from typing import Any, TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
 
 MOTIONS = ("tx", "ty", "tz", "rx", "ry", "rz")
 REGIMES = ("linear", "finite")
 INITIAL_DESIGNS = ("solid", "uniform", "hollow_cube", "random")
+
+SWAP_XY = {"tx": "ty", "ty": "tx", "rx": "ry", "ry": "rx"}
+"""What becomes of a motion when x and y are exchanged; tz and rz stay."""
 
 TRANSFORMS = ("mirror_x", "mirror_y", "mirror_z", "swap_xy")
 """The symmetries of the cube under which a design can be solved again (`symmetry.py`)."""
@@ -122,6 +127,8 @@ _REQUEST_KEYS = frozenset(
 )
 """Settings a spec field owns. Overriding them would make the row state a false request."""
 
+_SUMMARISED = ("n", "regime", "cycles", "ranks", "cutoff")
+
 _ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 _RESERVED_IDS = ("logs", "submissions")
 """Folders `submit_batch.sh` creates next to the sample folders."""
@@ -138,6 +145,19 @@ def _require(condition: object, message: str) -> None:
         raise SpecError(message)
 
 
+def class_name(compliant: Iterable[str]) -> str:
+    """The class of a set of compliant motions, for example "tx-ry".
+
+    The cube is the same in x and y, so exchanging them turns a set into an
+    equivalent one. Both belong to one class, which has the name of the one that
+    comes first in the order of `MOTIONS`: {ty, rx} belongs to "tx-ry".
+    """
+    motions = list(compliant)
+    order = sorted(MOTIONS.index(m) for m in motions)
+    swapped = sorted(MOTIONS.index(SWAP_XY.get(m, m)) for m in motions)
+    return "-".join(MOTIONS[i] for i in min(order, swapped))
+
+
 def _is_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
@@ -148,7 +168,12 @@ def _is_number(value: object) -> bool:
 
 @dataclass(frozen=True)
 class SampleSpec:
-    """One requested sample. `caps` maps each compliant motion to its cap on alpha."""
+    """One requested sample.
+
+    `caps` maps each compliant motion to its cap on alpha. `block` is the number of
+    the production block the sample belongs to, None outside of production. Like the
+    name, it is not a part of the request (`request_id`).
+    """
 
     sample_id: str
     caps: dict[str, float]
@@ -160,6 +185,7 @@ class SampleSpec:
     seed: int | None = None
     cutoff: float = 0.5
     overrides: dict[str, Any] = field(default_factory=dict)
+    block: int | None = None
     note: str = field(default="", compare=False)
 
     def __post_init__(self) -> None:
@@ -203,12 +229,30 @@ class SampleSpec:
                 self.seed is None or key != "optimise.initial_design_params",
                 where + "the random start takes its parameters from seed, not from an override",
             )
+        _require(
+            self.block is None or (_is_int(self.block) and self.block >= 1),
+            where + f"block must be a whole number >= 1, got {self.block!r}",
+        )
         _require(isinstance(self.note, str), where + "note must be text")
 
     @property
     def compliant(self) -> tuple[str, ...]:
         """The compliant motions, in the order of `MOTIONS`."""
         return tuple(self.caps)
+
+    @property
+    def summary(self) -> str:
+        """The request in one line, without what has its default."""
+        start = self.initial_design if self.seed is None else f"{self.initial_design} start, seed {self.seed}"
+        parts = [" ".join(f"{m}={cap:g}" for m, cap in self.caps.items())]
+        parts += [start] if start != "solid" else []
+        parts += [
+            f"{f.name}={getattr(self, f.name)}"
+            for f in fields(self)
+            if f.name in _SUMMARISED and getattr(self, f.name) != f.default
+        ]
+        parts += [f"{key}={value}" for key, value in self.overrides.items()]
+        return ", ".join(parts)
 
     def run_settings(self) -> dict[str, Any]:
         """The flexure_to settings of this sample, as dotted keys.
@@ -316,6 +360,7 @@ class Batch:
     time_limit: str = "04:00:00"
     mem_per_rank: str = "3G"
     max_running: int = 4
+    log_linear_solves: bool = False
     reevaluate: tuple[str, ...] = ()
     transforms: tuple[str, ...] = TRANSFORMS
     reuse_runs: str = ""
@@ -342,6 +387,10 @@ class Batch:
         _require(
             _is_int(self.max_running) and self.max_running >= 1,
             f"max_running must be a whole number >= 1, got {self.max_running!r}",
+        )
+        _require(
+            isinstance(self.log_linear_solves, bool),
+            f"log_linear_solves must be true or false, got {self.log_linear_solves!r}",
         )
         absent = sorted(set(self.reevaluate) - {s.sample_id for s in self.samples})
         _require(not absent, f"reevaluate names unknown sample(s) {absent}")
@@ -431,6 +480,7 @@ def _command(args: argparse.Namespace) -> None:
             "time_limit_s": batch.time_limit_s,
             "mem_per_rank": batch.mem_per_rank,
             "max_running": batch.max_running,
+            "log_linear_solves": int(batch.log_linear_solves),
             "reevaluate": " ".join(batch.reevaluate),
             "transforms": " ".join(batch.transforms),
             "reuse_runs": batch.reuse_runs,
@@ -439,7 +489,7 @@ def _command(args: argparse.Namespace) -> None:
             print(f"{name}\t{value}")
     elif args.command == "list":
         for spec in batch.samples:
-            print(f"{spec.sample_id}\t{spec.cutoff!r}")
+            print(f"{spec.sample_id}\t{spec.cutoff!r}\t{spec.summary}")
     elif args.command == "verify":
         for spec in batch.samples:
             verify_sample(spec, args.root / spec.sample_id)
@@ -456,7 +506,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python3 -m dataset.sample_spec", description="Read a batch file.")
     commands = parser.add_subparsers(dest="command", required=True)
     info = commands.add_parser("info", help="print the job settings, one 'name<TAB>value' per line")
-    listing = commands.add_parser("list", help="print 'sample_id<TAB>cutoff', one line per sample")
+    listing = commands.add_parser("list", help="print 'sample_id<TAB>cutoff<TAB>request', one line per sample")
     verify = commands.add_parser("verify", help="check that no folder ROOT/ID/ holds a different request")
     write = commands.add_parser("write", help="write spec.json and input.yaml into ROOT/ID/ for every ID")
     for command in (info, listing, verify, write):

@@ -59,6 +59,7 @@ from typing import Any, TYPE_CHECKING
 import numpy as np
 
 from .sample_spec import as_floats
+from .sample_spec import class_name
 from .sample_spec import load_spec
 from .sample_spec import MOTIONS
 from .sample_spec import SampleSpec
@@ -101,6 +102,8 @@ ROW_FIELDS: dict[str, str] = {
     # Request
     "sample_id": "str",
     "request_id": "str",
+    "compliant_class": "str",
+    "block": "int?",
     **{f"compliant_{m}": "bool" for m in MOTIONS},
     **{f"cap_{m}": "float" for m in MOTIONS},
     "n": "int",
@@ -154,8 +157,8 @@ ROW_FIELDS: dict[str, str] = {
 }
 """The scalar fields of a row and their types.
 
-A trailing `?` marks a field that may be missing (None): `seed` without a random
-start, `cap_met_*` of a motion that is not compliant or has no alpha, and
+A trailing `?` marks a field that may be missing (None): `block` outside of the
+production blocks, `seed` without a random start, `cap_met_*` of a motion that is not compliant or has no alpha, and
 `history_check_ok` when the evaluation has no such check. A missing float is NaN
 (null in `row.json`): `cap_*` of a motion that is not compliant, and the alphas
 and stiffnesses of motions whose solve failed.
@@ -163,6 +166,9 @@ and stiffnesses of motions whose solve failed.
 Fields whose meaning is not obvious from the name:
   - `request_id`: hash of the request without the sample's name
     (`SampleSpec.request_id`). Rows that share it are repeats of one request;
+  - `compliant_class`: the set of compliant motions, where sets that differ only
+    by exchanging x and y have the same name (`sample_spec.class_name`);
+  - `block`: the production block of the sample (`sampler.py`);
   - `resolved_settings`: every flexure_to setting the run used, as JSON;
   - `alpha_*`: strain energy of the design over that of the solid cube;
   - `K_*`: stiffness, 2 W / load^2, in N/mm for tx, ty, tz and N mm/rad for rx,
@@ -336,6 +342,8 @@ def _request_fields(spec: SampleSpec) -> dict[str, Any]:
     return {
         "sample_id": spec.sample_id,
         "request_id": spec.request_id,
+        "compliant_class": class_name(spec.caps),
+        "block": spec.block,
         **{f"compliant_{m}": m in spec.caps for m in MOTIONS},
         **{f"cap_{m}": spec.caps.get(m, math.nan) for m in MOTIONS},
         "n": spec.n,

@@ -117,7 +117,7 @@ block() {
     else
       outcome="not started"
     fi
-    printf '%-18s %3s cycles  row %-3s  %s\n' "$id" "$cycles" "$row" "$outcome"
+    printf '%-22s %3s cycles  row %-3s  %s\n' "$id" "$cycles" "$row" "$outcome"
   done < <(samples)
   printf -- '-- batch so far\n'
   { sacct -X -n -P --duplicates -j "$JOBLIST" --format=CPUTimeRAW 2>/dev/null || true; } |
