@@ -68,6 +68,13 @@ the flag would report the sign of that rounding.
 _CONSISTENCY_TOL = 1e-9
 
 ROW_ARRAYS = ("design_continuous", "design_discrete")
+"""The two designs, both of shape `(n, n, n)` with axis 0 = z, 1 = y, 2 = x.
+
+That is the order of flexure_to's `rho_grid`. `design_discrete` holds only 0 and 1.
+The evaluation that gives `alpha_discrete_*` raises its empty cells to the run's
+`optimise.x_min` (0.001 by default). Solving the stored field without that floor
+gives other alphas, most of all for compliant motions.
+"""
 
 ROW_FIELDS: dict[str, str] = {
     # Request
