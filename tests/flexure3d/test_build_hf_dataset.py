@@ -1,0 +1,123 @@
+from collections.abc import Callable
+import math
+from pathlib import Path
+import re
+from typing import Any
+
+import numpy as np
+import pytest
+
+from engibench.problems.flexure3d import Flexure3D
+from engibench.problems.flexure3d.model.settings import MOTIONS
+from tests.flexure3d.test_assemble_row import edit
+from tests.flexure3d.test_assemble_row import plain  # noqa: F401 (a fixture)
+from tests.flexure3d.test_assemble_row import stored_mask
+from tools.flexure3d.dataset import build_hf_dataset
+from tools.flexure3d.dataset.assemble_row import assemble_row
+from tools.flexure3d.dataset.assemble_row import Row
+from tools.flexure3d.dataset.assemble_row import write_row
+from tools.flexure3d.dataset.build_hf_dataset import assign_splits
+from tools.flexure3d.dataset.build_hf_dataset import build
+from tools.flexure3d.dataset.build_hf_dataset import COLUMNS
+from tools.flexure3d.dataset.build_hf_dataset import is_usable
+from tools.flexure3d.dataset.build_hf_dataset import load_folder
+from tools.flexure3d.dataset.sample_spec import class_name
+from tools.flexure3d.dataset.sample_spec import SampleSpec
+
+MakeRow = Callable[..., Row]
+
+
+@pytest.fixture
+def make_row(sample: Path, spec: SampleSpec, plain: Path) -> MakeRow:  # noqa: F811
+    """Rows like the one of the fixture's run, with another request or other flags."""
+    template = assemble_row(sample, spec, stored_mask)
+
+    def make(sample_id: str, caps: dict[str, float], **changes: Any) -> Row:
+        request = {
+            **{f"compliant_{m}": m in caps for m in MOTIONS},
+            **{f"cap_{m}": caps.get(m, math.nan) for m in MOTIONS},
+            "compliant_class": class_name(caps),
+        }
+        return Row(template.arrays, {**template.scalars, "sample_id": sample_id, **request, **changes})
+
+    return make
+
+
+def many_rows(make_row: MakeRow) -> list[Row]:
+    """Two classes with 30 and 20 different caps, each asked for twice."""
+    rows = [make_row(f"a{k:02d}-{r}", {"tx": 0.02 + k / 1000}) for k in range(30) for r in range(2)]
+    return rows + [make_row(f"b{k:02d}-{r}", {"tz": 0.02 + k / 1000, "rz": 0.1}) for k in range(20) for r in range(2)]
+
+
+def test_the_splits_are_balanced_and_keep_requests_together(make_row: MakeRow) -> None:
+    rows = many_rows(make_row)
+    splits = assign_splits(rows)
+    assert {name: len(members) for name, members in splits.items()} == {"train": 80, "val": 10, "test": 10}
+    for members in splits.values():
+        classes = [row.scalars["compliant_class"] for row in members]
+        assert classes.count("tx") / len(classes) == pytest.approx(0.6)
+    where = {row.scalars["sample_id"]: name for name, members in splits.items() for row in members}
+    assert all(where[name] == where[name[:-1] + "0"] for name in where)
+    # The order in which the rows are read does not matter.
+    again = assign_splits(reversed(rows))
+    assert {row.scalars["sample_id"]: name for name, members in again.items() for row in members} == where
+
+
+@pytest.mark.parametrize(
+    "flaw",
+    [{"cycles_done": 65}, {"evaluation_complete": False}, {"discrete_solve_complete": False}, {"gate_ok": False}],
+    ids=str,
+)
+def test_other_rows_are_kept_apart(flaw: dict[str, Any], make_row: MakeRow) -> None:
+    rows = [*many_rows(make_row), make_row("x", {"tx": 0.02}, **flaw)]
+    assert not is_usable(rows[-1])
+    splits = assign_splits(rows)
+    assert [row.scalars["sample_id"] for row in splits["flagged"]] == ["x"]
+    assert {name: len(members) for name, members in splits.items() if name != "flagged"} == {
+        "train": 80,
+        "val": 10,
+        "test": 10,
+    }
+
+
+def test_the_conditions_are_the_discrete_response(make_row: MakeRow) -> None:
+    row = make_row("x", {"tx": 0.1}, alpha_discrete_rz=math.nan)
+    (record,) = build([row])["train"]
+    assert list(record) == list(COLUMNS)
+    assert record["alpha_tx"] == row.scalars["alpha_discrete_tx"] != row.scalars["alpha_continuous_tx"]
+    assert record["alpha_continuous_tx"] == row.scalars["alpha_continuous_tx"]
+    assert (record["alpha_rz"], record["cap_ty"], record["block"], record["seed"]) == (None, None, None, None)
+    np.testing.assert_array_equal(record["optimal_design"], row.arrays["design_discrete"])
+    np.testing.assert_array_equal(
+        np.asarray(record["optimal_design_continuous"], dtype=np.float32), row.arrays["design_continuous"]
+    )
+    assert {f"alpha_{m}" for m in MOTIONS} == set(Flexure3D().conditions_keys)
+
+
+def test_the_written_folder_loads_and_has_a_card(make_row: MakeRow, tmp_path: Path) -> None:
+    for row in many_rows(make_row)[::4]:
+        write_row(row, tmp_path / "rows" / row.scalars["sample_id"])
+    out = tmp_path / "dataset"
+    arguments = [str(tmp_path / "rows"), "--out", str(out), "--status", "Test data."]
+    assert build_hf_dataset.main(arguments) == 0
+    edit(next((tmp_path / "rows").glob("*/row.json")), lambda row: row.update(node_cpu="another"))
+    assert build_hf_dataset.main(arguments) == 0  # replaces its own folder, and reads the new one
+    dataset = load_folder(out)
+    assert sum(len(dataset[name]) for name in ("train", "val", "test")) == 25  # noqa: PLR2004
+    card = (out / "README.md").read_text(encoding="utf-8")
+    assert "**Status: Test data.**" in card
+    explained = {
+        name for text in re.findall(r"^\| (`.*?) \| ", card, flags=re.MULTILINE) for name in re.findall(r"`([^`]+)`", text)
+    }
+    for column in COLUMNS:
+        family = re.sub(r"_(tx|ty|tz|rx|ry|rz)$", "_*", column)
+        shared = re.sub(r"^(symmetry_mirror)_.$", r"\1_x", column)
+        assert {column, family, shared, "alpha_tx" if family == "alpha_*" else ""} & explained, column
+
+
+def test_a_folder_of_something_else_is_not_replaced(make_row: MakeRow, tmp_path: Path) -> None:
+    write_row(make_row("x", {"tx": 0.1}), tmp_path / "rows" / "x")
+    (tmp_path / "other").mkdir()
+    (tmp_path / "other" / "file.txt").touch()
+    assert build_hf_dataset.main([str(tmp_path / "rows"), "--out", str(tmp_path / "other"), "--status", "x"]) != 0
+    assert (tmp_path / "other" / "file.txt").is_file()
