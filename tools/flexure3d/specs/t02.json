@@ -1,5 +1,6 @@
 {
   "batch": "t02",
+  "time_limit": "03:20:00",
   "reevaluate": ["B1"],
   "samples": [
     {
