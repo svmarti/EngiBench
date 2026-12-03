@@ -4,7 +4,7 @@
 # submit_batch.sh submits this file: it sets the job size (tasks, memory, time,
 # array, log files) on the sbatch command line and passes the settings below in
 # the environment. Do not submit it by hand. The array index selects a line of
-# the task file, which names the sample. For that sample the job
+# the task file, which names the batch and the sample. For that sample the job
 #   1. records the node, its CPU type and the container's versions;
 #   2. runs the optimisation (`flexure_to run`), or resumes it;
 #   3. evaluates the last design as a continuous field and as the exporter's
@@ -50,17 +50,16 @@
 #
 # Environment (set by submit_batch.sh):
 #   FX_MODE          sample or reeval
-#   FX_SUBMISSION    folder of this submission: code/ (a copy of the dataset
-#                    package, so a requeued job runs the code it was submitted
-#                    with) and submit.txt
-#   FX_TASKS         task file: index, sample id, cutoff; separated by tabs
-#   FX_BATCH_DIR     the batch's folder inside $FLEXURE_SCRATCH
-#   FX_STORE_DIR     the batch's folder inside $FLEXURE_STORE
+#   FX_STAMP         name of the submission. $FLEXURE_SCRATCH/<batch>/submissions/
+#                    <stamp>/ holds code/ (a copy of the dataset package, so a
+#                    requeued job runs the code it was submitted with) and submit.txt
+#   FX_TASKS         task file: index, batch, sample id, cutoff; separated by tabs
 #   FX_TRANSFORMS    the images a re-evaluation solves, separated by spaces
 #   FX_RANKS         MPI ranks for every solve
 #   FX_TIME_LIMIT_S  the job's time limit in seconds
 #   FX_LOG_SOLVES    1: print the iterations of every forward solve (default 0)
-#   FIREDRAKE_SIF, FLEXURE_TO_FIXTURES_DIR, FLEXURE_SCRATCH  from the env file
+#   FIREDRAKE_SIF, FLEXURE_TO_FIXTURES_DIR, FLEXURE_SCRATCH, FLEXURE_STORE  from the
+#                    env file
 #
 # Exit status: 0 if the row (or the comparison) exists at the end, 1 if not,
 # 2 for a wrong setup.
@@ -89,8 +88,8 @@ die() {
 }
 
 # ---------------------------------------------------------------- settings
-for var in FX_MODE FX_SUBMISSION FX_TASKS FX_BATCH_DIR FX_STORE_DIR FX_RANKS FX_TIME_LIMIT_S \
-  FIREDRAKE_SIF FLEXURE_TO_FIXTURES_DIR FLEXURE_SCRATCH SLURM_ARRAY_JOB_ID SLURM_ARRAY_TASK_ID; do
+for var in FX_MODE FX_STAMP FX_TASKS FX_RANKS FX_TIME_LIMIT_S FIREDRAKE_SIF FLEXURE_TO_FIXTURES_DIR \
+  FLEXURE_SCRATCH FLEXURE_STORE SLURM_ARRAY_JOB_ID SLURM_ARRAY_TASK_ID; do
   [[ -n "${!var:-}" ]] || die "$var is not set. Submit this job with submit_batch.sh."
 done
 [[ "$FX_MODE" == sample || "$FX_MODE" == reeval ]] || die "FX_MODE must be sample or reeval, got '$FX_MODE'"
@@ -99,23 +98,27 @@ done
 [[ "$FX_TIME_LIMIT_S" =~ ^[1-9][0-9]*$ ]] || die "FX_TIME_LIMIT_S must be a number of seconds, got '$FX_TIME_LIMIT_S'"
 [[ -f "$FX_TASKS" ]] || die "task file $FX_TASKS is missing"
 
+BATCH=""
 ID=""
 CUTOFF=""
-while IFS=$'\t' read -r index sample cut; do
+while IFS=$'\t' read -r index batch sample cut; do
   if [[ "$index" == "$SLURM_ARRAY_TASK_ID" ]]; then
+    BATCH="$batch"
     ID="$sample"
     CUTOFF="$cut"
   fi
 done <"$FX_TASKS"
-[[ -n "$ID" ]] || die "$FX_TASKS has no line for array index $SLURM_ARRAY_TASK_ID"
+[[ -n "$BATCH" && -n "$ID" ]] || die "$FX_TASKS has no line for array index $SLURM_ARRAY_TASK_ID"
 [[ "$CUTOFF" =~ ^0\.[0-9]+$ ]] || die "cutoff '$CUTOFF' of $ID is not of the form 0.x"
 
 # The array form of the job id: as a plain number, the id of one of the tasks
 # equals the id of the whole array.
 JOB="${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}"
-RUN="$FX_BATCH_DIR/$ID"
+SUBMISSION="$FLEXURE_SCRATCH/$BATCH/submissions/$FX_STAMP"
+STORE_DIR="$FLEXURE_STORE/$BATCH"
+RUN="$FLEXURE_SCRATCH/$BATCH/$ID"
 OUT="$RUN/run"
-STORED="$FX_STORE_DIR/$ID"
+STORED="$STORE_DIR/$ID"
 WT="$FLEXURE_TO_FIXTURES_DIR"
 SIF="$FIREDRAKE_SIF"
 # A re-evaluation keeps its files apart, so the row's own records stay as they are.
@@ -125,15 +128,9 @@ RUNHOME="$REC/container_home"
 STEPS="$REC/steps.tsv"
 OUTCOME="$REC/outcome.txt"
 
-for dir in "$RUN" "$FX_SUBMISSION"; do
-  case "$dir/" in
-    "$FLEXURE_SCRATCH"/*) ;;
-    *) die "$dir must lie inside FLEXURE_SCRATCH ($FLEXURE_SCRATCH), the folder bound into the container" ;;
-  esac
-done
 [[ -f "$RUN/input.yaml" && -f "$RUN/spec.json" ]] || die "$RUN has no input.yaml or spec.json"
-[[ -f "$FX_SUBMISSION/code/dataset/assemble_row.py" && -f "$FX_SUBMISSION/submit.txt" ]] ||
-  die "$FX_SUBMISSION has no code/dataset/ or submit.txt"
+[[ -f "$SUBMISSION/code/dataset/assemble_row.py" && -f "$SUBMISSION/submit.txt" ]] ||
+  die "$SUBMISSION has no code/dataset/ or submit.txt"
 [[ -r "$SIF" ]] || die "image $SIF is not readable"
 [[ -f "$WT/flexure_to/cli.py" && -f "$WT/flexure_to/mpi_rank_cache.sh" ]] ||
   die "$WT is not a TO_fixtures clone (flexure_to/cli.py or mpi_rank_cache.sh missing)"
@@ -141,7 +138,7 @@ command -v apptainer >/dev/null 2>&1 || die "apptainer is not on PATH"
 
 mkdir -p "$REC"
 LOG="$REC/job-$JOB-$ATTEMPT"
-say "sample $ID ($FX_MODE), job $JOB, start $ATTEMPT on $(hostname). The log continues in $LOG.out and .err"
+say "sample $ID of $BATCH ($FX_MODE), job $JOB, start $ATTEMPT on $(hostname). The log continues in $LOG.out and .err"
 exec >>"$LOG.out" 2>>"$LOG.err"
 say "==== $ID ($FX_MODE): start $ATTEMPT of job $JOB on $(hostname), $FX_RANKS rank(s), cutoff $CUTOFF, limit $FX_TIME_LIMIT_S s"
 
@@ -260,7 +257,7 @@ cli_mpi() { # ARGS... : python3 -m flexure_to.cli ARGS under mpiexec
 # One of our own modules. They import neither Firedrake nor MPI, so unlike a solve
 # they can run without mpiexec (inside a job, MPI fails to start that way).
 dataset_py() { # MODULE ARGS...
-  in_container env PYTHONPATH="$FX_SUBMISSION/code" python3 -m "dataset.$1" "${@:2}"
+  in_container env PYTHONPATH="$SUBMISSION/code" python3 -m "dataset.$1" "${@:2}"
 }
 npz_readable() { # FILE: 0 if the snapshot opens and holds the resume keys
   in_container python3 -c '
@@ -306,7 +303,7 @@ solve() {
 }
 
 # ---------------------------------------------------------------- 1. node and container
-cp "$FX_SUBMISSION/submit.txt" "$REC/submit.txt"
+cp "$SUBMISSION/submit.txt" "$REC/submit.txt"
 {
   printf 'start %s of job %s, %s\n' "$ATTEMPT" "$JOB" "$(now)"
   printf 'host %s\n' "$(hostname)"
@@ -465,7 +462,7 @@ fi
 # Copied under a temporary name and renamed, so a sample folder in the store is
 # always complete.
 store_sample() {
-  local tmp="$FX_STORE_DIR/.$ID.$JOB-$ATTEMPT" f
+  local tmp="$STORE_DIR/.$ID.$JOB-$ATTEMPT" f
   mkdir -p "$tmp/run" || return 1
   # outcome.txt still says "started" here; collect_batch.sh adds the final one.
   find "$RUN" -maxdepth 1 -type f ! -name '.*' ! -name outcome.txt -exec cp -p {} "$tmp/" \; || return 1
@@ -479,7 +476,7 @@ store_sample() {
   cp -p "$OUT/to_final.npz" "$OUT/$f" "$tmp/run/" || return 1
   cmp -s "$RUN/row.npz" "$tmp/row.npz" && cmp -s "$RUN/row.json" "$tmp/row.json" || return 1
   if [[ -e "$STORED" ]]; then
-    mv "$STORED" "$FX_STORE_DIR/.$ID.incomplete-$JOB-$ATTEMPT" || return 1
+    mv "$STORED" "$STORE_DIR/.$ID.incomplete-$JOB-$ATTEMPT" || return 1
   fi
   mv "$tmp" "$STORED"
 }

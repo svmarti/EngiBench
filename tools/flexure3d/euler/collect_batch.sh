@@ -22,7 +22,8 @@
 # Usage (on a login node, after the jobs have finished; takes a minute):
 #   bash tools/flexure3d/euler/collect_batch.sh [options] BATCH
 #
-# BATCH is the name in the batch file, for example t03.
+# BATCH is the name in the batch file, for example t03. Only its own jobs must have
+# finished: other batches of the same job array may still be running.
 #
 # Options:
 #   --out FILE  archive to write (default: ~/<batch>_results.tar.gz); must not exist
@@ -274,7 +275,7 @@ collect_one() { # ID
   fi
   # Slurm's own messages (time limit, out of memory, cancelled) go to these files.
   for job in $jobs; do
-    for f in "$ROOT/logs/slurm-$job".out "$ROOT/logs/slurm-$job".err; do
+    for f in "$FLEXURE_SCRATCH/logs/slurm-$job".out "$FLEXURE_SCRATCH/logs/slurm-$job".err; do
       [[ ! -f "$f" ]] || cp -p "$f" "$a/"
     done
   done
@@ -285,7 +286,7 @@ collect_one() { # ID
     done
     find "$a" -maxdepth 1 -type f \( -name 'job-*' -o -name 'slurm-*' \) -exec cp -p {} "$STORE/$id/" \;
   fi
-  printf '  %-22s %-14s jobs %s\n' "$id" "$(outcome_of "$dir")" "${jobs// /, }"
+  printf '  %-28s %-14s jobs %s\n' "$id" "$(outcome_of "$dir")" "${jobs// /, }"
 }
 
 echo "== collecting ${#S_ID[@]} sample(s) from $ROOT"

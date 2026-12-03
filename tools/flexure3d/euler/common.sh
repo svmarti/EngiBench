@@ -37,7 +37,7 @@ fx_load_env() {
 # fx_batch_root NAME: set ROOT and STORE, the folders of a batch below
 # $FLEXURE_SCRATCH and $FLEXURE_STORE. Call it after fx_load_env.
 fx_batch_root() {
-  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || fx_die "'$1' is not a batch name. Give the name from the batch file, for example t03."
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ && "$1" != logs ]] || fx_die "'$1' is not a batch name. Give the name from the batch file, for example t03."
   # shellcheck disable=SC2034 # used by the sourcing script
   ROOT="$FLEXURE_SCRATCH/$1"
   # shellcheck disable=SC2034
@@ -91,6 +91,15 @@ fx_sacct_fields() {
     fi
   done
   printf '%s\n' "$out"
+}
+
+# fx_arrays_in_queue: print the job ids of the flexure3d jobs and job arrays that are
+# still in the queue, in the form 123:456 of a Slurm dependency. Returns 1 if the queue
+# cannot be read.
+fx_arrays_in_queue() {
+  local queue
+  queue="$(squeue -h -u "$(id -un)" -o '%F %j')" || return 1
+  awk '$2 ~ /^fx3d-/ && !seen[$1]++ { out = out (out == "" ? "" : ":") $1 } END { print out }' <<<"$queue"
 }
 
 # fx_queued JOBID...: print the given job ids that are still in the queue.
