@@ -327,6 +327,36 @@ def test_the_container_gets_the_source_the_design_and_a_cache(
     assert not first["mounts"]["/flexure/work"].exists()
 
 
+@pytest.mark.usefixtures("flexure_to")
+def test_all_ranks_of_a_solve_find_the_same_kernels(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """If only some ranks have a kernel already, Firedrake waits forever for the others."""
+    ranks_with_kernels: list[int] = []
+    error: Exception | None = None
+
+    def run(argv: list[str], _image: str, **options: Any) -> None:
+        mounts = {target: Path(host) for host, target in options["mounts"]}
+        kernels = mounts["/flexure/cache"] / "tempdir"
+        ranks_with_kernels.append(len(list(kernels.iterdir())))
+        for rank in range(int(argv[2].split("mpiexec -n ")[1].split()[0])):
+            (kernels / f"pyop2_rank_{rank}").mkdir(exist_ok=True)
+        if error is not None:
+            raise error
+        Solver()(mounts["/flexure/work"], argv)
+
+    monkeypatch.setattr(container, "run", run)
+    runner = FlexureRunner("image", work_dir=tmp_path)
+    for ranks in (4, 16, 4, 16):
+        assert runner.solve(design(), binary=True, ranks=ranks).complete
+    assert ranks_with_kernels == [0, 0, 4, 16]
+    # A solve that was stopped may have left the ranks with different kernels.
+    error = RuntimeError("Container command failed with exit code 124:")
+    assert not runner.solve(design(), binary=True, ranks=16).complete
+    error = None
+    for ranks in (16, 4):
+        assert runner.solve(design(), binary=True, ranks=ranks).complete
+    assert ranks_with_kernels[4:] == [16, 0, 4]
+
+
 def test_the_command_goes_through_mpiexec_with_a_time_limit() -> None:
     shell, option, line = runner_module.command(3, 600.0)
     assert (shell, option) == ("bash", "-c")

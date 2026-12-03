@@ -38,7 +38,8 @@ flexure_to, or a container that does not start.
 ## Time and files
 
 - The first solve compiles Firedrake's kernels. They are kept in a temporary folder as long
-  as the `Flexure3D` object lives, so use one object for many designs.
+  as the `Flexure3D` object lives, so use one object for many designs. Another number of
+  `ranks` compiles its own, and so does the first solve after one that was stopped.
 - One solve has a limit of 30 minutes. `Flexure3D(runner=FlexureRunner(CONTAINER_IMAGE, timeout=...))`
   changes it.
 - `alpha` refers to the strain energies of the solid cube. They are shipped for `n` = 16, 24

@@ -16,6 +16,12 @@ container; without it, Apptainer's small in-memory disk fills up and the solve f
 hangs. flexure_to's wrapper script gives every MPI rank its own cache in there. The
 folder lives as long as the runner, so only the first solve has to compile.
 
+All ranks must find the same kernels: compiling is a collective step that only the ranks
+without the kernel take part in, so a solve in which some ranks have it and others do not
+waits forever. Every number of ranks therefore has its own folder, and a solve that did
+not end properly, which may have stopped the ranks at different points, gets its folder
+removed.
+
 flexure_to's exit code is not a reliable verdict, so a solve is judged by its report. Every
 solve has a time limit, because an MPI program can hang instead of ending.
 """
@@ -148,8 +154,8 @@ class FlexureRunner:
         self.last_folder: Path | None = None
         self.energies_source = ""
         """Where the latest reference energies came from: "package", "cache" or "solved"."""
-        self._execute = execute or self._run_container
-        self._compiled: tempfile.TemporaryDirectory[str] | None = None
+        self._execute = execute
+        self._kernels: dict[int, tempfile.TemporaryDirectory[str]] = {}
         self._lock = threading.Lock()
 
     # ------------------------------------------------------------ solves
@@ -199,12 +205,13 @@ class FlexureRunner:
         keep = self.keep_files
         try:
             write_inputs(folder, density, reference, binary=binary)
-            ended = self._launch(folder, command(ranks, self.timeout))
+            ended = self._launch(folder, ranks)
             report = folder / "evaluation.json"
             if report.is_file():
                 fields = json.loads(report.read_text(encoding="utf-8"))["fields"]
                 solid = {m: w for m, w in fields["raw"]["W"].items() if w is not None}
                 return _read_field(fields["continuum"]), solid
+            self._forget_kernels(ranks)
             log = _log_tail(folder / "run.log")
             if ended == "timeout":
                 return failed_solve(f"not solved within {self.timeout:g} s"), {}
@@ -217,11 +224,15 @@ class FlexureRunner:
                 shutil.rmtree(folder, ignore_errors=True)
 
     # ------------------------------------------------------------ the container
-    def _launch(self, folder: Path, argv: list[str]) -> str:
-        """Run the command. Returns how it ended: "" for exit code 0, "timeout", or the error."""
+    def _launch(self, folder: Path, ranks: int) -> str:
+        """Run the solver. Returns how it ended: "" for exit code 0, "timeout", or the error."""
+        argv = command(ranks, self.timeout)
         with self._lock:
             try:
-                self._execute(folder, argv)
+                if self._execute is None:
+                    self._run_container(folder, argv, self._kernel_folder(ranks))
+                else:
+                    self._execute(folder, argv)
             except TimeoutError:
                 return "timeout"
             except RuntimeError as error:
@@ -230,19 +241,29 @@ class FlexureRunner:
                 return "timeout" if any(f"exit code {code}:" in text for code in (124, 137)) else text
         return ""
 
-    def _run_container(self, folder: Path, argv: list[str]) -> None:
-        if self._compiled is None:
-            self._compiled = tempfile.TemporaryDirectory(
+    def _kernel_folder(self, ranks: int) -> Path:
+        """The folder with the kernels that solves with this number of ranks have compiled."""
+        if ranks not in self._kernels:
+            self._kernels[ranks] = tempfile.TemporaryDirectory(
                 prefix="engibench-flexure3d-cache-", dir=self.work_dir, ignore_cleanup_errors=True
             )
-        compiled = Path(self._compiled.name).resolve()
+        folder = Path(self._kernels[ranks].name).resolve()
         for target in CONTAINER_ENVIRONMENT.values():
             if target.startswith(CACHE):
-                (compiled / target.removeprefix(CACHE + "/")).mkdir(exist_ok=True)
+                (folder / target.removeprefix(CACHE + "/")).mkdir(exist_ok=True)
+        return folder
+
+    def _forget_kernels(self, ranks: int) -> None:
+        """Let the next solve with this number of ranks compile again."""
+        kernels = self._kernels.pop(ranks, None)
+        if kernels is not None:
+            kernels.cleanup()
+
+    def _run_container(self, folder: Path, argv: list[str], kernels: Path) -> None:
         container.run(
             argv,
             self.image,
-            mounts=((str(source_dir()), SOURCE), (str(folder), WORK), (str(compiled), CACHE)),
+            mounts=((str(source_dir()), SOURCE), (str(folder), WORK), (str(kernels), CACHE)),
             env=CONTAINER_ENVIRONMENT,
             sync_uid=True,
             timeout=self.timeout + _KILL_AFTER_S + _CONTAINER_START_S,
