@@ -37,13 +37,23 @@ flexure_to, or a container that does not start.
 
 ## Time and files
 
-- The first solve compiles Firedrake's kernels. They are kept in a temporary folder as long
-  as the `Flexure3D` object lives, so use one object for many designs. Another number of
-  `ranks` compiles its own, and so does the first solve after one that was stopped.
+- One call with `n` = 32 took about 70 s with the default of 4 ranks and 55 s with 16 (AMD
+  EPYC 7763). Most of it is the start of the solver, so more ranks help little.
+- The first solve also compiles Firedrake's kernels, about 25 s more. They are kept in a
+  temporary folder as long as the `Flexure3D` object lives, so use one object for many
+  designs. Another number of `ranks` compiles its own, and so does the first solve after one
+  that was stopped.
 - One solve has a limit of 30 minutes. `Flexure3D(runner=FlexureRunner(CONTAINER_IMAGE, timeout=...))`
   changes it.
 - `alpha` refers to the strain energies of the solid cube. They are shipped for `n` = 16, 24
   and 32. For another `n` they are solved once and kept in `~/.cache/engibench/flexure3d`.
+
+## Tests
+
+`tests/test_flexure3d.py` needs no container. The shared test of `simulate` solves the row of
+the dataset that seed 1 draws. When the dataset changes, it draws another row, and the value in
+`tests/reference/simulate/problems.flexure3d.v0.Flexure3D.json` has to change with it:
+`pytest -m slow tests/test_flexure3d.py` notices this without a solve.
 
 ## Layout
 

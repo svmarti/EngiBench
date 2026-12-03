@@ -32,6 +32,7 @@ from engibench.problems.flexure3d.model.symmetry import transform_design
 from engibench.problems.flexure3d.model.symmetry import transform_response
 from engibench.problems.flexure3d.v0 import alpha_error
 from engibench.utils import container
+from tests.problem_policies import problem_id
 from tests.problem_policies import problem_test_policy
 
 mpl.use("Agg")
@@ -412,6 +413,19 @@ def test_shared_suite_policy() -> None:
     policy = problem_test_policy(Flexure3D)
     assert policy.slow
     assert not policy.exercise_optimization
+
+
+@pytest.mark.slow
+def test_reference_value_belongs_to_the_row_that_the_shared_suite_draws() -> None:
+    """The shared suite solves a random row with seed 1. Another dataset means another row and another value."""
+    path = Path(__file__).parent / "reference" / "simulate" / f"{problem_id(Flexure3D)}.json"
+    reference = json.loads(path.read_text(encoding="utf-8"))
+    problem = Flexure3D(seed=1)
+    _, index = problem.random_design()
+    row = problem.dataset["train"][index]
+    target = {m: getattr(problem.config, f"alpha_{m}") for m in MOTIONS}
+    stored = alpha_error({m: row[f"alpha_{m}"] for m in MOTIONS}, target)
+    np.testing.assert_allclose(reference["performance"], [stored], rtol=reference["rtol"])
 
 
 # ---------------------------------------------------------------- with the real flexure_to
