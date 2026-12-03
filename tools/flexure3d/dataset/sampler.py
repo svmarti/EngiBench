@@ -2,23 +2,25 @@
 
 A block is a batch of 100 samples that is balanced over the classes of compliant
 sets and spread over the caps, so the dataset can be cut after any block. A `Plan`
-holds everything that can be chosen; its defaults are the production plan:
+holds everything that can be chosen:
 
-  - the classes: all sets of one, two and three compliant motions, without the ones
-    that are the x-y swap of another (`sample_spec.class_name`). These are 25;
-  - 2 requests per single motion, 4 per pair and 4 per triple in every block, and 8
-    of them once more under a second name, to measure how well a run repeats;
+  - the classes: sets of compliant motions, without the ones that are the x-y swap of
+    another (`sample_spec.class_name`);
+  - how many requests of each class a block has, and how many of them it has once more
+    under a second name, to measure how well a run repeats;
   - the caps of the compliant motions, each evenly spread on a logarithmic scale;
   - a solid start for one half of the requests of a class and a random one for the
     other half.
 
+The defaults are the plan of block 1: the 25 classes of one to three motions. From
+block 2 on `specs/plans/from_block002.json` applies, with the 38 classes of one to five
+motions and another mix.
+
 The caps of a class are consecutive points of a scrambled Sobol sequence, one
 dimension per motion. A block continues where the one before it stopped. Any number
-of blocks is therefore well spread, and no point comes twice. Within a block, the 2 or
-4 points of a class divide the range of every cap into as many equal parts (on the
-logarithmic scale) and have one point in each part. With only 4 points, two caps of a
-triple are still high and low together or in opposition; from the second block on they
-are not.
+of blocks is therefore well spread, and no point comes twice. Every 2, 4, 8, ... points
+of a class that start at a multiple of this number divide the range of every cap into
+as many equal parts (on the logarithmic scale) and have one point in each part.
 
 The master seed and the number of a block determine it completely. The random
 numbers come from SHA-256, so they do not depend on the version of a library.
@@ -54,7 +56,7 @@ from .sample_spec import SampleSpec
 from .sample_spec import SpecError
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping, Sequence
+    from collections.abc import Callable, Iterator, Mapping, Sequence
 
 _BITS = 32
 _SOBOL_PARAMETERS = ((0, 0, ()), (1, 0, (1,)), (2, 1, (1, 3)), (3, 1, (1, 3, 1)), (3, 2, (1, 1, 1)))
@@ -63,6 +65,23 @@ Joe and Kuo, "Constructing Sobol sequences with better two-dimensional projectio
 (2008). One for every motion that can be compliant."""
 
 _MAX_SEED = 99_999_999
+
+_FEW, _MANY = 2, 4
+REPEAT_GROUPS: dict[str, Callable[[SampleSpec], bool]] = {
+    "solid-tz-1-2": lambda spec: _solid_tz(spec) and len(spec.caps) <= _FEW,
+    "solid-tz-3-5": lambda spec: _solid_tz(spec) and len(spec.caps) > _FEW,
+    "sets-of-4-5": lambda spec: len(spec.caps) >= _MANY,
+}
+"""Requests that a plan can ask to repeat (`Plan.repeats_from`).
+
+With a solid start and a compliant `tz`, a run often starts symmetric and loses its
+symmetry on the way. Rounding errors then decide in which direction, so these runs
+repeat worst.
+"""
+
+
+def _solid_tz(spec: SampleSpec) -> bool:
+    return spec.initial_design == "solid" and "tz" in spec.caps
 
 
 def all_classes(largest: int = 3) -> tuple[str, ...]:
@@ -77,6 +96,14 @@ class Plan:
 
     The keys of `per_class`, `cap_ranges` and `used` are numbers of compliant motions
     ("1", "2", "3") or names of classes ("tx-ry"). The name of a class wins.
+
+    `repeats` is the number of repeated requests. `repeats_from` says how many of them
+    at least come from a group (`REPEAT_GROUPS`); the groups are drawn one after the other.
+
+    `balanced_starts`: one half of the requests of a class in every block starts from a
+    random design. If their number is odd, the blocks take turns in having one solid or
+    one random start more. Without it, a rule that follows the number of the request
+    gives both starts the same share over the blocks, but not in each of them.
     """
 
     master_seed: int = 2026
@@ -86,7 +113,10 @@ class Plan:
         default_factory=lambda: {"1": (0.02, 0.30), "2": (0.05, 0.30), "3": (0.05, 0.30)}
     )
     repeats: int = 8
+    repeats_from: Mapping[str, int] = field(default_factory=dict)
     random_starts: bool = True
+    balanced_starts: bool = False
+    log_linear_solves: bool = False
     max_running: int = 20
     first_block: int = 1
     used: Mapping[str, int] = field(default_factory=dict)
@@ -110,6 +140,9 @@ class Plan:
                 raise SpecError(f"class {name}: the cap range must satisfy 0 < low < high <= 1, got {low} to {high}")
         if not 0 <= self.repeats <= sum(self.count(name) for name in self.classes):
             raise SpecError(f"repeats must lie between 0 and the number of requests in a block, got {self.repeats}")
+        unknown = sorted(set(self.repeats_from) - set(REPEAT_GROUPS))
+        if unknown or sum(self.repeats_from.values()) > self.repeats:
+            raise SpecError(f"repeats_from must name groups of {list(REPEAT_GROUPS)} and at most {self.repeats} requests")
 
     def _lookup(self, table: Mapping[str, Any], name: str, default: Any = None) -> Any:
         value = table.get(name, table.get(str(len(name.split("-"))), default))
@@ -188,23 +221,52 @@ def request_seed(caps: Mapping[str, float]) -> int:
     return 1 + _number("seed", json.dumps(dict(caps), sort_keys=True)) % _MAX_SEED
 
 
+def _random_starts(plan: Plan, name: str, block: int) -> set[int]:
+    """Which points of a class in a block start from a random design."""
+    if not plan.random_starts:
+        return set()
+    label = f"{plan.master_seed}|{name}"
+    first, count = plan.points_before(name, block), plan.count(name)
+    points = range(first, first + count)
+    if plan.balanced_starts:
+        # Which points is drawn: a plain alternation would follow the caps, because
+        # every second point lies in the upper half of a range. For the same reason the
+        # blocks take turns by the parity of their binary digits.
+        turn = (block - plan.first_block).bit_count() + _number(label, "start")
+        extra = count % 2 and turn % 2
+        return set(sorted(points, key=lambda index: _number(label, "start", index))[: count // 2 + extra])
+    # The parity of the binary digits alternates between the two starts without
+    # following any of the caps. For sets, the last digit is left out: the top half
+    # of every cap depends on it.
+    shift = 0 if "-" not in name else 1
+    return {index for index in points if ((index >> shift).bit_count() + _number(label, "start")) % 2}
+
+
 def _requests(plan: Plan, name: str, block: int) -> Iterator[SampleSpec]:
     """The requests of one class in one block."""
     motions = name.split("-")
     low, high = plan.cap_range(name)
     label = f"{plan.master_seed}|{name}"
     first = plan.points_before(name, block)
+    random_starts = _random_starts(plan, name, block)
     for index in range(first, first + plan.count(name)):
         # Four digits are enough for a cap and keep the files readable.
         caps = {m: float(f"{low * (high / low) ** sobol(index, d, label):.4g}") for d, m in enumerate(motions)}
-        # The parity of the binary digits alternates between the two starts without
-        # following any of the caps. For sets, the last digit is left out: the top half
-        # of every cap depends on it.
-        digits = index if len(motions) == 1 else index >> 1
-        start: dict[str, Any] = {}
-        if plan.random_starts and (digits.bit_count() + _number(label, "start")) % 2:
-            start = {"initial_design": "random", "seed": request_seed(caps)}
+        start: dict[str, Any] = {"initial_design": "random", "seed": request_seed(caps)} if index in random_starts else {}
         yield SampleSpec(f"b{block:03d}-{name}-{index + 1:03d}", caps, block=block, **start)
+
+
+def _repeated(plan: Plan, requests: Sequence[SampleSpec]) -> list[SampleSpec]:
+    """The requests of a block that it has twice."""
+    waiting = sorted(requests, key=lambda spec: _number(plan.master_seed, "repeat", spec.sample_id))
+    drawn: list[SampleSpec] = []
+    for group, number in plan.repeats_from.items():
+        members = [spec for spec in waiting if REPEAT_GROUPS[group](spec)][:number]
+        if len(members) < number:
+            raise SpecError(f"the block has only {len(members)} request(s) of the group {group} to repeat, not {number}")
+        drawn += members
+        waiting = [spec for spec in waiting if spec not in members]
+    return drawn + waiting[: plan.repeats - len(drawn)]
 
 
 def draw_block(block: int, plan: Plan | None = None) -> Batch:
@@ -217,13 +279,18 @@ def draw_block(block: int, plan: Plan | None = None) -> Batch:
     if block < plan.first_block:
         raise SpecError(f"the plan starts at block {plan.first_block}, got block {block}")
     requests = [spec for name in plan.classes for spec in _requests(plan, name, block)]
-    drawn = sorted(requests, key=lambda spec: _number(plan.master_seed, "repeat", spec.sample_id))[: plan.repeats]
+    drawn = _repeated(plan, requests)
     repeats = [
         SampleSpec(f"{spec.sample_id}-rep", spec.caps, initial_design=spec.initial_design, seed=spec.seed, block=block)
         for spec in requests
         if spec in drawn
     ]
-    return Batch(f"block{block:03d}", (*requests, *repeats), max_running=plan.max_running)
+    return Batch(
+        f"block{block:03d}",
+        (*requests, *repeats),
+        max_running=plan.max_running,
+        log_linear_solves=plan.log_linear_solves,
+    )
 
 
 def batch_text(batch: Batch) -> str:

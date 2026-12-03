@@ -1,0 +1,19 @@
+{
+  "first_block": 2,
+  "used": {"1": 2, "2": 4, "3": 4, "4": 0, "5": 0},
+  "classes": [
+    "tx", "tz", "rx", "rz",
+    "tx-ty", "tx-tz", "tx-rx", "tx-ry", "tx-rz", "tz-rx", "tz-rz", "rx-ry", "rx-rz",
+    "tx-ty-tz", "tx-ty-rx", "tx-ty-rz", "tx-tz-rx", "tx-tz-ry", "tx-tz-rz",
+    "tx-rx-ry", "tx-rx-rz", "tx-ry-rz", "tz-rx-ry", "tz-rx-rz", "rx-ry-rz",
+    "tx-ty-tz-rx", "tx-ty-tz-rz", "tx-ty-rx-ry", "tx-ty-rx-rz", "tx-tz-rx-ry",
+    "tx-tz-rx-rz", "tx-tz-ry-rz", "tx-rx-ry-rz", "tz-rx-ry-rz",
+    "tx-ty-tz-rx-ry", "tx-ty-tz-rx-rz", "tx-ty-rx-ry-rz", "tx-tz-rx-ry-rz"
+  ],
+  "per_class": {"1": 1, "2": 2, "3": 3, "4": 3, "5": 2},
+  "cap_ranges": {"1": [0.02, 0.3], "2": [0.05, 0.3], "3": [0.05, 0.3], "4": [0.05, 0.3], "5": [0.05, 0.3]},
+  "repeats": 7,
+  "repeats_from": {"solid-tz-1-2": 1, "solid-tz-3-5": 2, "sets-of-4-5": 2},
+  "balanced_starts": true,
+  "log_linear_solves": true
+}

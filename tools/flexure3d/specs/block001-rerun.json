@@ -1,0 +1,10 @@
+{
+  "batch": "block001-rerun",
+  "max_running": 20,
+  "log_linear_solves": true,
+  "samples": [
+    {"sample_id": "b001-rx-rz-001-rerun", "caps": {"rx": 0.1146, "rz": 0.06018}, "block": 1},
+    {"sample_id": "b001-tz-rx-rz-001-rerun", "caps": {"tz": 0.07596, "rx": 0.05697, "rz": 0.06448}, "block": 1},
+    {"sample_id": "b001-tx-tz-rz-004-rerun", "caps": {"tx": 0.1789, "tz": 0.05387, "rz": 0.06026}, "initial_design": "random", "seed": 66029912, "block": 1}
+  ]
+}
