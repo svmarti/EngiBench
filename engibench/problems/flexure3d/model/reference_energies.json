@@ -29,6 +29,7 @@
       "motion.ceiling_floor_trans_mm": 0.0,
       "motion.ceiling_floor_rot_rad": 0.0,
       "motion.w0_grid_rot_rad": 0.02,
+      "solver.linear_max_it": 1000,
       "solver.ramp_dt_min": 0.5
     },
     "energies": {
@@ -70,6 +71,7 @@
       "motion.ceiling_floor_trans_mm": 0.0,
       "motion.ceiling_floor_rot_rad": 0.0,
       "motion.w0_grid_rot_rad": 0.02,
+      "solver.linear_max_it": 1000,
       "solver.ramp_dt_min": 0.5
     },
     "energies": {
@@ -111,6 +113,7 @@
       "motion.ceiling_floor_trans_mm": 0.0,
       "motion.ceiling_floor_rot_rad": 0.0,
       "motion.w0_grid_rot_rad": 0.02,
+      "solver.linear_max_it": 1000,
       "solver.ramp_dt_min": 0.5
     },
     "energies": {

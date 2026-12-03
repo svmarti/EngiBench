@@ -90,6 +90,9 @@ _REQUEST_KEYS = frozenset(
 )
 """Settings a spec field owns. Overriding them would make the row state a false request."""
 
+_NOT_REQUESTED = ("solver.linear_max_it",)
+"""Settings that decide whether a run gets to its end, not which design it is asked for."""
+
 _SUMMARISED = ("n", "regime", "cycles", "ranks", "cutoff")
 
 _ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
@@ -243,9 +246,12 @@ class SampleSpec:
         """A short hash of everything that defines the request, without the sample's name.
 
         Two samples with the same value ask for the same design, so their
-        differences are the variation between repeated runs.
+        differences are the variation between repeated runs. The limit of the linear
+        solver is no part of it: a run that stopped at the limit and its repetition with
+        a higher one have the same value.
         """
-        request = {"settings": as_floats(self.run_settings()), "ranks": self.ranks, "cutoff": self.cutoff}
+        settings = {key: value for key, value in self.run_settings().items() if key not in _NOT_REQUESTED}
+        request = {"settings": as_floats(settings), "ranks": self.ranks, "cutoff": self.cutoff}
         return hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()[:12]
 
     def run_file(self) -> str:

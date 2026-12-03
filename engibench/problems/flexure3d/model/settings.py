@@ -34,6 +34,14 @@ FILTER_RADIUS_MM = 4.0
 INACTIVE_CAP = 0.05
 """Filler for the caps of the stiff motions (flexure_to's default; not active)."""
 
+LINEAR_MAX_IT = 1000
+"""Iterations after which a linear solve counts as failed.
+
+A design with thin parts can need more than flexure_to's default of 300, and an
+optimisation ends when a solve fails. The pilot and block 1 of the dataset ran with 300. A
+run that finished with it never reached the limit, so it would be the same with this one.
+"""
+
 PRODUCTION_SETTINGS: dict[str, Any] = {
     "material.preset": "fibreflex40d",
     # Every motion is loaded to the same fixed amplitude in every cycle: the
@@ -48,6 +56,7 @@ PRODUCTION_SETTINGS: dict[str, Any] = {
     "motion.ceiling_floor_trans_mm": 0.0,
     "motion.ceiling_floor_rot_rad": 0.0,
     "motion.w0_grid_rot_rad": 0.02,
+    "solver.linear_max_it": LINEAR_MAX_IT,
 }
 """The decided settings that differ from flexure_to 1.5.2's defaults, for every regime."""
 
@@ -62,11 +71,11 @@ LINEAR_SETTINGS: dict[str, Any] = {
 }
 """The settings of the linear regime: small strains and a linear material."""
 
-BINARY_SOLVER_SETTINGS: dict[str, Any] = {"solver.linear_rtol": 1e-6, "solver.linear_max_it": 1000}
+BINARY_SOLVER_SETTINGS: dict[str, Any] = {"solver.linear_rtol": 1e-6}
 """The linear solver for a field that holds only 0 and 1.
 
-flexure_to uses these values for its own solve of a thresholded design, because its
-tolerance for continuous fields, 1e-8, is out of reach there.
+flexure_to uses this tolerance for its own solve of a thresholded design, because the one
+for continuous fields, 1e-8, is out of reach there.
 """
 
 SECTIONS = ("mesh", "material", "motion", "optimise", "solver")

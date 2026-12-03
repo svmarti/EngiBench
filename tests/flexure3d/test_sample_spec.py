@@ -18,6 +18,8 @@ from tools.flexure3d.dataset.sample_spec import write_sample
 TOOLS = Path(sample_spec.__file__).parents[1]
 BATCH_FILES = sorted((TOOLS / "specs").glob("*.json"))
 COMMITTED = [pytest.param(path, id=path.stem) for path in BATCH_FILES]
+OLD_LIMIT = {"solver.linear_max_it": 300}
+"""flexure_to's default, with which everything up to block 1 ran."""
 
 
 def clone_python(clone: Path, *args: str) -> "subprocess.CompletedProcess[str]":
@@ -46,9 +48,9 @@ def test_one_load_increment_is_the_default_of_the_linear_regime_only() -> None:
 
 def test_the_request_id_ignores_the_name_and_nothing_else() -> None:
     x = SampleSpec("x", {"tz": 0.05})
-    # The same request: another name, a block, a note, and a default spelled out.
+    # The same request: another name, a block, a note, a default spelled out, and another solver limit.
     same = SampleSpec("y", {"tz": 0.05}, overrides={"solver.ramp_dt0": 1}, block=3, note="n")
-    assert x.request_id == same.request_id
+    assert x.request_id == same.request_id == SampleSpec("z", {"tz": 0.05}, overrides=OLD_LIMIT).request_id
     others = [
         SampleSpec("x", {"tz": 0.06}),
         SampleSpec("x", {"tz": 0.05, "tx": 0.05}),
@@ -151,7 +153,7 @@ def test_b1_asks_for_the_settings_of_the_timing_run() -> None:
     yaml = pytest.importorskip("yaml")
     reference = flat(yaml.safe_load((TOOLS / "runs" / "t01" / "A4.yaml").read_text(encoding="utf-8")))
     b1 = load_batch(TOOLS / "specs" / "t02_v2.json").samples[0]
-    assert {key: reference[key] for key in b1.run_settings()} == b1.run_settings()
+    assert {key: reference[key] for key in b1.run_settings()} == {**b1.run_settings(), **OLD_LIMIT}
 
 
 # ---------------------------------------------------------------- against flexure_to
@@ -183,7 +185,7 @@ def test_b1_resolves_to_the_timing_run(to_fixtures: Path, tmp_path: Path) -> Non
     result = clone_python(to_fixtures, "-c", code, str(tmp_path / "input.yaml"), str(TOOLS / "runs" / "t01" / "A4.yaml"))
     assert result.returncode == 0, result.stderr
     ours, reference = json.loads(result.stdout)
-    assert ours == reference
+    assert {**ours, **OLD_LIMIT} == reference
 
 
 # ---------------------------------------------------------------- batches

@@ -24,7 +24,8 @@ DATA = Path(__file__).parent / "data" / "a1"
 @pytest.fixture
 def spec() -> SampleSpec:
     """The request that the fixture's run answers."""
-    return SampleSpec("A1", {"tz": 0.05}, n=16, ranks=8, overrides={"solver.ramp_dt0": 0.125, "solver.ramp_dt_max": 0.25})
+    overrides = {"solver.ramp_dt0": 0.125, "solver.ramp_dt_max": 0.25, "solver.linear_max_it": 300}
+    return SampleSpec("A1", {"tz": 0.05}, n=16, ranks=8, overrides=overrides)
 
 
 @pytest.fixture

@@ -25,6 +25,7 @@ from engibench.problems.flexure3d.model import runner as runner_module
 from engibench.problems.flexure3d.model import source
 from engibench.problems.flexure3d.model.runner import FlexureRunner
 from engibench.problems.flexure3d.model.runner import SolverRunError
+from engibench.problems.flexure3d.model.settings import LINEAR_MAX_IT
 from engibench.problems.flexure3d.model.settings import MOTIONS
 from engibench.problems.flexure3d.model.settings import run_file
 from engibench.problems.flexure3d.model.settings import simulation_settings
@@ -161,7 +162,7 @@ def test_simulate_solves_the_thresholded_design(tmp_path: Path) -> None:
     assert result.solid_fraction == 0.75  # noqa: PLR2004
     (solved,) = solver.designs
     np.testing.assert_array_equal(solved, design() >= 0.5)  # noqa: PLR2004
-    assert "linear_max_it: 1000" in solver.run_files[0]
+    assert "linear_rtol: 1.0e-06" in solver.run_files[0]
     assert problem.simulate(design(), target) == pytest.approx([0.0])
 
 
@@ -171,7 +172,7 @@ def test_simulate_solves_the_density_itself_if_asked(tmp_path: Path) -> None:
     problem = Flexure3D(runner=make_runner(tmp_path, solver), discrete=False)
     result = problem.simulate_verbose(design())
     np.testing.assert_array_equal(solver.designs[0], design())
-    assert "linear_max_it" not in solver.run_files[0]
+    assert "linear_rtol" not in solver.run_files[0]
     assert result.solid_fraction == pytest.approx(0.675)
     assert result.printable  # the check is always one of the thresholded design
 
@@ -457,7 +458,8 @@ def test_the_run_file_passes_the_check_of_flexure_to(tmp_path: Path) -> None:
     for binary in (True, False):
         runner_module.write_inputs(tmp_path, design(), dict.fromkeys(MOTIONS, 1.0), binary=binary)
         config, _ = source.host_module("params").resolve(str(tmp_path / "run.yaml"))
-        assert (config.n, config.regime, config.linear_max_it) == (32, "linear", 1000 if binary else 300)
+        assert (config.n, config.regime, config.linear_max_it) == (32, "linear", LINEAR_MAX_IT)
+        assert config.linear_rtol == (1e-6 if binary else 1e-8)
         loads = {m: 2.0 if m.startswith("t") else 0.1 for m in MOTIONS}
         read = source.host_module("evaluate")._w0_from_grid(str(tmp_path), loads)  # noqa: SLF001
         assert read == dict.fromkeys(MOTIONS, 1.0)
