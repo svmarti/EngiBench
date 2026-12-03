@@ -4,8 +4,10 @@
 # Usage (on a login node, from anywhere; takes seconds):
 #   bash tools/flexure3d/euler/submit_simulate.sh [--dry-run] smoke|full
 #
-#   smoke   two solves with a coarse mesh on 4 cores, 20 minutes at most
-#   full    the same two and the cases of task T05 on 16 cores, 75 minutes at most
+#   smoke   four solves with coarse meshes, 8 minutes at most
+#   full    the cases of task T05, 28 minutes at most
+#
+# Both use 16 cores, together at most 9.6 CPU-hours.
 #
 # It needs a Python environment with EngiBench and scipy, by default
 # ~/flexure3d/venv (set FLEXURE_VENV for another one). To make it:
@@ -67,12 +69,11 @@ done
   usage >&2
   fx_die "give a mode: smoke or full"
 }
+RANKS=16
 if [[ "$MODE" == smoke ]]; then
-  RANKS=4
-  TIME_LIMIT=00:20:00
+  TIME_LIMIT=00:08:00
 else
-  RANKS=16
-  TIME_LIMIT=01:15:00
+  TIME_LIMIT=00:28:00
 fi
 
 fx_load_env "$ENV_FILE" FLEXURE_ENGIBENCH_DIR FLEXURE_TO_FIXTURES_DIR FIREDRAKE_SIF FLEXURE_SCRATCH FLEXURE_STORE

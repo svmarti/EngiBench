@@ -10,7 +10,9 @@ Results, rewritten after every case, in the folder given by --out:
     results.txt          the same as a table
     logs/<case>.log      flexure_to's output
 
-The exit code is 0 if every case ran and gave what is expected.
+The exit code is 0 if every case ran and gave what is expected. The check ends at the first
+case that should be solved and is not: a solve that hangs uses all cores of the job until
+its limit, and the next ones would most likely hang too.
 """
 
 from __future__ import annotations
@@ -54,6 +56,8 @@ class Case:
     """Where the reference energies should come from."""
     target: dict[str, float] = field(default_factory=dict)
     """The target; default: the expected alphas, or the default of the problem."""
+    timeout: float | None = None
+    """Limit of this solve in seconds, None for the limit of the check."""
 
 
 def read_row(store: Path, sample: str) -> tuple[dict[str, Any], dict[str, npt.NDArray[np.float32]]]:
@@ -72,11 +76,18 @@ def slotted_cube(n: int) -> npt.NDArray[np.float32]:
 
 
 def small_cases(ranks: int) -> list[Case]:
-    """A coarse mesh without shipped reference energies: they are solved once and then found again."""
-    config = {"n": 10, "ranks": ranks}
+    """Coarse meshes, for what does not depend on the mesh.
+
+    The first two have no shipped reference energies: they are solved once and then found
+    again. The other two change the number of ranks and stop a solve while it compiles. Both
+    made later solves hang when all solves shared one folder of compiled kernels.
+    """
+    few, many = {"n": 10, "ranks": min(ranks, 4)}, {"n": 16, "ranks": ranks}
     return [
-        Case("small-1", "n = 10, first call", slotted_cube(10), config, energies="solved"),
-        Case("small-2", "n = 10, second call", slotted_cube(10), config, energies="cache"),
+        Case("small-1", "n = 10, first call", slotted_cube(10), few, energies="solved"),
+        Case("small-2", "n = 10, second call", slotted_cube(10), few, energies="cache"),
+        Case("small-3", "n = 16, stopped on purpose", slotted_cube(16), many, complete=None, timeout=25.0),
+        Case("small-4", f"n = 16, {ranks} ranks", slotted_cube(16), many),
     ]
 
 
@@ -121,8 +132,6 @@ def full_cases(store: Path, ranks: int) -> list[Case]:
         ),
         Case("7a", "empty", empty, {"ranks": ranks}, complete=False, energies=""),
         Case("7b", "empty, discrete = False", empty, density, complete=False, energies=""),
-        Case("8a", "random noise", noise, {"ranks": ranks}, complete=None),
-        Case("8b", "random noise, discrete = False", noise, density, complete=None),
         Case("9a", "solid cube", np.ones_like(empty), {"ranks": ranks}, ones),
         Case("9b", "solid cube, discrete = False", np.ones_like(empty), density, ones),
     ]
@@ -140,11 +149,16 @@ def full_cases(store: Path, ranks: int) -> list[Case]:
             target=default,
         )
     )
+    # Last, because nobody knows how long they take.
+    cases += [
+        Case("8a", "random noise", noise, {"ranks": ranks}, complete=None),
+        Case("8b", "random noise, discrete = False", noise, density, complete=None),
+    ]
     return cases
 
 
 def run_case(case: Case, problem: Flexure3D, runner: FlexureRunner, logs: Path) -> dict[str, Any]:
-    """Simulate one case and compare."""
+    """Simulate one case and compare. The limit of the solve is the runner's."""
     target = case.target or case.alpha or {}
     config = {**case.config, **{f"alpha_{m}": a for m, a in target.items()}}
     runner.energies_source, runner.last_folder = "", None
@@ -175,13 +189,13 @@ def run_case(case: Case, problem: Flexure3D, runner: FlexureRunner, logs: Path) 
             "reference_energies": runner.energies_source,
         }
     )
-    if case.alpha is not None:
+    if case.alpha is not None and result.solve_complete:
         out["expected_alpha"] = case.alpha
         out["largest_difference"] = max(abs(result.alpha[m] / case.alpha[m] - 1.0) for m in MOTIONS)
         if not out["largest_difference"] <= TOLERANCE:
             out["problems"].append(f"an alpha differs by {out['largest_difference']:.1e}")
     if case.complete is not None and result.solve_complete != case.complete:
-        out["problems"].append(f"solve_complete is {result.solve_complete}")
+        out["problems"].append(result.failure or "solved, although it should not be")
     if runner.energies_source != case.energies:
         out["problems"].append(f"reference energies: {runner.energies_source or 'not used'} instead of {case.energies}")
     if not math.isfinite(out["alpha_error"]):
@@ -205,27 +219,30 @@ def as_table(results: list[dict[str, Any]]) -> str:
 def main() -> int:
     """Run the cases; see the module text."""
     parser = argparse.ArgumentParser(description="Check Flexure3D.simulate_verbose against stored rows.")
-    parser.add_argument("mode", choices=("smoke", "full"), help="smoke: only the two small cases")
+    parser.add_argument("mode", choices=("smoke", "full"), help="smoke: the four small cases; full: the cases of task T05")
     parser.add_argument("--store", type=Path, required=True, help="folder with the rows of the pilot (batch t03)")
     parser.add_argument("--out", type=Path, required=True, help="folder for the results")
     parser.add_argument("--ranks", type=int, required=True, help="MPI ranks of the cases that do not use the default")
-    parser.add_argument("--timeout", type=float, default=600.0, help="limit of one solve in seconds (default 600)")
+    parser.add_argument("--timeout", type=float, default=240.0, help="limit of one solve in seconds (default 240)")
     args = parser.parse_args()
     logs = args.out / "logs"
     logs.mkdir(parents=True, exist_ok=True)
-    cases = small_cases(min(args.ranks, 4)) + (full_cases(args.store, args.ranks) if args.mode == "full" else [])
+    cases = small_cases(args.ranks) if args.mode == "smoke" else full_cases(args.store, args.ranks)
     runner = FlexureRunner(CONTAINER_IMAGE, timeout=args.timeout, energies_dir=args.out / "energies", keep_files=True)
     problem = Flexure3D(runner=runner)
     results: list[dict[str, Any]] = []
     for case in cases:
+        runner.timeout = case.timeout or args.timeout
         results.append(run_case(case, problem, runner, logs))
         (args.out / "results.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
         (args.out / "results.txt").write_text(as_table(results), encoding="utf-8")
         print(as_table(results[-1:]).splitlines()[-1], flush=True)
+        if case.complete and not results[-1].get("solve_complete"):
+            print(f"check_simulate: stopped after case {case.name}, which should be solved and is not")
+            break
     bad = [r["case"] for r in results if r["problems"]]
     print(
-        f"check_simulate: {len(results) - len(bad)} of {len(results)} cases as expected"
-        + (f"; look at {bad}" if bad else "")
+        f"check_simulate: {len(results) - len(bad)} of {len(cases)} cases as expected" + (f"; look at {bad}" if bad else "")
     )
     return int(bool(bad))
 
