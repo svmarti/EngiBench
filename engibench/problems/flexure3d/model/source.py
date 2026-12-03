@@ -5,7 +5,8 @@ into the container for the solves, and a few of its functions that need only num
 scipy run on the host: the ones that turn a density into a printable 0/1 design
 (`discrete.py`).
 
-`source_dir` is the only place that decides where the package is.
+`source_dir` is the only place that decides where the package is: the copy in this
+package, or the folder that the environment variable names, for work on flexure_to itself.
 """
 
 from __future__ import annotations
@@ -16,18 +17,18 @@ from pathlib import Path
 import sys
 from typing import Any
 
+COPY = Path(__file__).resolve().parents[1] / "vendor"
+"""The folder with the unchanged copy of flexure_to; its SOURCE.md says where it is from."""
+
 SOURCE_VARIABLE = "FLEXURE_TO_FIXTURES_DIR"
-"""Environment variable with the path of a TO_fixtures clone, which holds flexure_to."""
+"""Environment variable with the path of a TO_fixtures clone, to use instead of the copy."""
 
 
 def source_dir() -> Path:
     """The folder that contains the Python package `flexure_to`."""
     value = os.environ.get(SOURCE_VARIABLE)
     if not value:
-        raise FileNotFoundError(
-            f"Flexure3D needs flexure_to. Set the environment variable {SOURCE_VARIABLE} to the path of a clone "
-            "of https://github.com/IDEALLab/TO_fixtures (tag v1.5.2)."
-        )
+        return COPY
     path = Path(value).expanduser().resolve()
     if not (path / "flexure_to" / "cli.py").is_file():
         raise FileNotFoundError(f"{SOURCE_VARIABLE} is {path}, but there is no flexure_to/cli.py in it.")
@@ -53,3 +54,9 @@ def host_module(name: str = "") -> Any:
 def version() -> str:
     """The version of flexure_to."""
     return str(host_module().__version__)
+
+
+def description() -> str:
+    """The version of flexure_to and where it comes from, for the results."""
+    origin = "the copy in EngiBench" if source_dir() == COPY else SOURCE_VARIABLE
+    return f"{version()} ({origin})"

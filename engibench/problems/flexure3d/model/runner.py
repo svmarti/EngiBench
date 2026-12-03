@@ -1,15 +1,17 @@
-"""Solve a given density with flexure_to in the Firedrake container.
+"""Run flexure_to in the Firedrake container.
 
-`FlexureRunner.solve` writes a folder that `flexure_to evaluate` can read:
+`FlexureRunner.solve` computes the response of a list of densities. It writes them into a
+folder and starts `solve_designs.py` under the container's mpiexec, which solves one after
+the other. The first call also solves the solid cube. Its strain energies are what alpha
+refers to; where they are known already, they show whether the known ones belong to this
+setup.
 
-    run.yaml       the settings of the solve (`settings.py`)
-    w0_grid.json   the strain energies of the solid cube, which alpha refers to
-    design.npz     the density, under the name rho_grid
+`FlexureRunner.optimize` runs an optimisation with flexure_to's own command line.
 
-and starts `evaluate` under the container's mpiexec. It solves two fields: the density as
-it is, which is the result, and the thresholded one. The threshold is set to 0, which
-turns the second field into the solid cube. That is the cheapest field to solve, and its
-energies show whether the reference energies belong to this setup.
+Both are judged by the files they leave, because flexure_to's exit code is not a reliable
+verdict, and both have time limits, because an MPI program can hang instead of ending. What
+they computed before a limit or a crash is used. A design that ends the solver is marked,
+and the designs after it are solved in a new container.
 
 The compiled kernels of Firedrake go to a writable folder that is mounted into the
 container; without it, Apptainer's small in-memory disk fills up and the solve fails or
@@ -18,16 +20,15 @@ folder lives as long as the runner, so only the first solve has to compile.
 
 All ranks must find the same kernels: compiling is a collective step that only the ranks
 without the kernel take part in, so a solve in which some ranks have it and others do not
-waits forever. Every number of ranks therefore has its own folder, and a solve that did
+waits forever. Every number of ranks therefore has its own folder, and a run that did
 not end properly, which may have stopped the ranks at different points, gets its folder
 removed.
-
-flexure_to's exit code is not a reliable verdict, so a solve is judged by its report. Every
-solve has a time limit, because an MPI program can hang instead of ending.
 """
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+import csv
 from dataclasses import dataclass
 import hashlib
 import json
@@ -39,9 +40,11 @@ import shutil
 import tempfile
 import threading
 from typing import Any, TYPE_CHECKING
+import zipfile
 
 import numpy as np
 
+from engibench.problems.flexure3d.model import solve_designs
 from engibench.problems.flexure3d.model.settings import load
 from engibench.problems.flexure3d.model.settings import MOTIONS
 from engibench.problems.flexure3d.model.settings import run_file
@@ -51,7 +54,7 @@ from engibench.problems.flexure3d.model.source import version
 from engibench.utils import container
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Iterator, Mapping, Sequence
 
     import numpy.typing as npt
 
@@ -73,12 +76,17 @@ CONTAINER_ENVIRONMENT = {
 SHIPPED_ENERGIES = Path(__file__).parent / "reference_energies.json"
 """Reference energies of the solid cube, from the runs that generated the dataset."""
 
-SOLVE_STARTED = "[eval] field continuum"
-"""flexure_to prints this when it has read everything and starts to solve the design."""
+SETUP_LIMIT_S = 900.0
+"""Time limit of everything before the first design: start, mesh, compiling, the solid cube."""
 
+OPTIMIZATION_STARTED = "[to] W0 (mJ)"
+"""flexure_to prints this when it is about to start the first cycle."""
+
+_SCRIPT = Path(solve_designs.__file__)
+_COMMENT = "Written by EngiBench's Flexure3D."
 _KILL_AFTER_S = 30
 _CONTAINER_START_S = 300.0
-"""Time for starting the container, added to the limit of the solve."""
+"""Time for starting the container, added to the limit of the program inside."""
 _REFERENCE_RTOL = 1e-3
 _LOG_LINES = 30
 
@@ -109,6 +117,46 @@ class Solve:
         return not self.failure
 
 
+@dataclass(frozen=True)
+class Optimization:
+    """What an optimisation reached."""
+
+    density: npt.NDArray[np.float64] | None
+    """The density of the last recorded cycle, shape (n, n, n). None if there is no cycle."""
+
+    cycles: list[dict[str, float]]
+    """The six alphas of every recorded cycle."""
+
+    failure: str
+    """Why it ended before its last cycle; empty if it did all cycles or converged."""
+
+
+@dataclass(frozen=True)
+class _Energies:
+    """The strain energies of one field, NaN where the solve failed, and why it did."""
+
+    values: dict[str, float]
+    failure: str = ""
+
+
+@dataclass(frozen=True)
+class _End:
+    """How a program in the container ended."""
+
+    timed_out: bool
+    error: str
+    """Empty if the exit code was 0."""
+    log: list[str]
+    """The lines of its output that are not empty."""
+
+    def printed(self, text: str) -> bool:
+        return any(text in line for line in self.log)
+
+    @property
+    def last_line(self) -> str:
+        return self.log[-1] if self.log else "no output"
+
+
 def failed_solve(reason: str) -> Solve:
     """A solve without any result."""
     nothing = dict.fromkeys(MOTIONS, math.nan)
@@ -121,13 +169,14 @@ def default_cache_dir() -> Path:
 
 
 class FlexureRunner:
-    """Solves densities in the container. One solve at a time; use one runner per process."""
+    """Runs flexure_to in the container. One call at a time; use one runner per process."""
 
     def __init__(
         self,
         image: str,
         *,
         timeout: float = 1800.0,
+        optimization_timeout: float = 12 * 3600.0,
         energies_dir: Path | str | None = None,
         work_dir: Path | str | None = None,
         keep_files: bool = False,
@@ -137,17 +186,19 @@ class FlexureRunner:
 
         Args:
             image: Container image with Firedrake.
-            timeout: Limit of one solve in seconds, without the start of the container.
+            timeout: Limit for solving one design in seconds.
+            optimization_timeout: Limit of one optimisation in seconds.
             energies_dir: Folder for solved reference energies (default: `default_cache_dir`).
             work_dir: Parent of the temporary folders (default: the system's).
-            keep_files: Keep the folder of every solve; `last_folder` names the latest one.
+            keep_files: Keep the folder of every call; `last_folder` names the latest one.
             execute: Replacement for the container, called with the working folder and the
                 command. For tests.
         """
-        if timeout <= 0.0:
-            raise ValueError("timeout must be positive")
+        if timeout <= 0.0 or optimization_timeout <= 0.0:
+            raise ValueError("the time limits must be positive")
         self.image = image
         self.timeout = timeout
+        self.optimization_timeout = optimization_timeout
         self.energies_dir = Path(energies_dir) if energies_dir is not None else default_cache_dir()
         self.work_dir = None if work_dir is None else str(work_dir)
         self.keep_files = keep_files
@@ -155,91 +206,194 @@ class FlexureRunner:
         self.energies_source = ""
         """Where the latest reference energies came from: "package", "cache" or "solved"."""
         self._execute = execute
+        self._checked: set[int] = set()
+        """The meshes whose reference energies this runner has compared with a solve."""
         self._kernels: dict[int, tempfile.TemporaryDirectory[str]] = {}
         self._lock = threading.Lock()
 
-    # ------------------------------------------------------------ solves
-    def solve(self, density: npt.NDArray[Any], *, binary: bool, ranks: int) -> Solve:
-        """Solve a density of shape (n, n, n), axis order z, y, x.
+    # ------------------------------------------------------------ solving designs
+    def solve(self, densities: Sequence[npt.NDArray[Any]], *, ranks: int) -> list[Solve]:
+        """Solve densities of the same shape (n, n, n), axis order z, y, x.
 
-        `binary` says that it holds only 0 and 1, which needs other solver tolerances.
+        Fields that hold only 0 and 1 are solved with other solver tolerances.
         """
-        reference = self.reference_energies(density.shape[0], ranks)
-        result, solid = self._evaluate(density, reference, binary=binary, ranks=ranks)
-        for motion, energy in solid.items():
+        if not densities:
+            return []
+        n = densities[0].shape[0]
+        reference = self._known_energies(n)
+        if reference is None or n not in self._checked:
+            solid, *solved = self._solve_fields([np.ones((n, n, n)), *densities], ranks, solid_first=True)
+            if reference is None:
+                reference = solid.values
+                self._store_energies(n, reference)
+            self._compare(solid.values, reference)
+            self._checked.add(n)
+        else:
+            solved = self._solve_fields(densities, ranks)
+        return [
+            Solve(
+                alpha={m: w / reference[m] for m, w in energies.values.items()},
+                stiffness={m: 2.0 * w / load(m) ** 2 for m, w in energies.values.items()},
+                energy=energies.values,
+                failure=energies.failure,
+            )
+            for energies in solved
+        ]
+
+    def _solve_fields(
+        self, fields: Sequence[npt.NDArray[Any]], ranks: int, *, solid_first: bool = False
+    ) -> list[_Energies]:
+        """The strain energies of the fields, from as many containers as it takes."""
+        out: list[_Energies] = []
+        while len(out) < len(fields):
+            solved, end = self._start_solves(fields[len(out) :], ranks, solid_first=solid_first and not out)
+            out += solved
+            if len(out) < len(fields) and (end.timed_out or not solved):
+                reason = (
+                    f"not solved within {self.timeout:g} s"
+                    if end.timed_out
+                    else f"the solver ended without a result: {end.last_line}"
+                )
+                out.append(_Energies(dict.fromkeys(MOTIONS, math.nan), reason))
+            # Otherwise the solver crashed after other designs. The reason can be what they
+            # left, for example in memory, so the design gets a solver that starts with it.
+        return out
+
+    def _start_solves(
+        self, fields: Sequence[npt.NDArray[Any]], ranks: int, *, solid_first: bool
+    ) -> tuple[list[_Energies], _End]:
+        """Solve the fields in one container: the results up to the first field without one, and how it ended."""
+        limits = [self.timeout] * len(fields)
+        if solid_first:
+            limits[0] = SETUP_LIMIT_S
+        with self._folder() as folder:
+            write_designs(folder, fields, limits)
+            # The script checks its limits itself. This one is for an mpiexec that does not end.
+            end = self._launch(folder, ["python3", f"{WORK}/{_SCRIPT.name}", WORK], ranks, 2 * SETUP_LIMIT_S + sum(limits))
+            solved: list[_Energies] = []
+            while (path := folder / f"result-{len(solved):04d}.json").is_file():
+                solved.append(_read_energies(json.loads(path.read_text(encoding="utf-8"))))
+            if len(solved) < len(fields):
+                self._forget_kernels(ranks)
+            if solid_first and solved and solved[0].failure:
+                raise SolverRunError(f"The solid cube could not be solved: {solved[0].failure}\nFiles: {folder}")
+            if len(solved) < int(solid_first) or not (solved or end.printed(solve_designs.STARTED)):
+                raise self._unusable(end)
+            return solved, end
+
+    # ------------------------------------------------------------ the reference energies
+    def _wanted_energies(self, n: int) -> dict[str, Any]:
+        return {"flexure_to": version(), "settings": simulation_settings(n, binary=False)}
+
+    def _energies_file(self, n: int) -> Path:
+        key = hashlib.sha256(json.dumps(self._wanted_energies(n), sort_keys=True).encode()).hexdigest()[:16]
+        return self.energies_dir / f"solid-cube-n{n}-{key}.json"
+
+    def _known_energies(self, n: int) -> dict[str, float] | None:
+        """The strain energies of the solid cube: shipped or from the cache folder, else None."""
+        wanted = self._wanted_energies(n)
+        for entry in json.loads(SHIPPED_ENERGIES.read_text(encoding="utf-8")):
+            if {key: entry[key] for key in wanted} == wanted:
+                self.energies_source = "package"
+                return dict(entry["energies"])
+        path = self._energies_file(n)
+        if path.is_file():
+            self.energies_source = "cache"
+            return dict(json.loads(path.read_text(encoding="utf-8"))["energies"])
+        return None
+
+    def _store_energies(self, n: int, energies: Mapping[str, float]) -> None:
+        path = self._energies_file(n)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(f".{os.getpid()}.tmp")
+        content = {**self._wanted_energies(n), "energies": dict(energies)}
+        temporary.write_text(json.dumps(content, indent=2) + "\n", encoding="utf-8")
+        temporary.replace(path)
+        self.energies_source = "solved"
+
+    def _compare(self, solved: Mapping[str, float], reference: Mapping[str, float]) -> None:
+        for motion, energy in solved.items():
             if not abs(energy / reference[motion] - 1.0) <= _REFERENCE_RTOL:
                 raise SolverRunError(
                     f"The solid cube has the strain energy {energy} in {motion}, but the reference energies say "
                     f"{reference[motion]}. They belong to another setup; remove {self.energies_dir} and try again."
                 )
-        return result
 
-    def reference_energies(self, n: int, ranks: int) -> dict[str, float]:
-        """The strain energies of the solid cube: shipped, from the cache folder, or solved now."""
-        wanted = {"flexure_to": version(), "settings": simulation_settings(n, binary=False)}
-        for entry in json.loads(SHIPPED_ENERGIES.read_text(encoding="utf-8")):
-            if {key: entry[key] for key in wanted} == wanted:
-                self.energies_source = "package"
-                return dict(entry["energies"])
-        key = hashlib.sha256(json.dumps(wanted, sort_keys=True).encode()).hexdigest()[:16]
-        path = self.energies_dir / f"solid-cube-n{n}-{key}.json"
-        if path.is_file():
-            self.energies_source = "cache"
-            return dict(json.loads(path.read_text(encoding="utf-8"))["energies"])
-        result, _ = self._evaluate(np.ones((n, n, n)), dict.fromkeys(MOTIONS, 1.0), binary=False, ranks=ranks)
-        if not result.complete:
-            raise SolverRunError(f"The solid cube with n = {n} could not be solved: {result.failure}")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_suffix(f".{os.getpid()}.tmp")
-        temporary.write_text(json.dumps({**wanted, "energies": result.energy}, indent=2) + "\n", encoding="utf-8")
-        temporary.replace(path)
-        self.energies_source = "solved"
-        return result.energy
+    # ------------------------------------------------------------ optimising
+    def optimize(self, settings: Mapping[str, Any], *, ranks: int, start: npt.NDArray[Any] | None = None) -> Optimization:
+        """Run an optimisation, from the density `start` if one is given."""
+        with self._folder() as folder:
+            (folder / "run.yaml").write_text(run_file(settings, _COMMENT), encoding="utf-8", newline="\n")
+            program = ["python3", "-m", "flexure_to.cli", "run", f"{WORK}/run.yaml", "--out", f"{WORK}/run"]
+            if start is not None:
+                np.savez_compressed(folder / "start.npz", x_grid=np.asarray(start, dtype=np.float64))
+                program += ["--init-from", f"{WORK}/start.npz"]
+            end = self._launch(folder, program, ranks, self.optimization_timeout)
+            density, cycles = _read_cycles(folder / "run")
+            summary = folder / "run" / "summary.json"
+            if summary.is_file():
+                state = json.loads(summary.read_text(encoding="utf-8"))["end_state"]
+                return Optimization(density, cycles, _stop_reason(state))
+            self._forget_kernels(ranks)
+            if not cycles and not end.printed(OPTIMIZATION_STARTED):
+                raise self._unusable(end)
+            failure = (
+                f"stopped after the limit of {self.optimization_timeout:g} s"
+                if end.timed_out
+                else f"the optimiser ended early: {end.last_line}"
+            )
+            return Optimization(density, cycles, failure)
 
-    def _evaluate(
-        self, density: npt.NDArray[Any], reference: Mapping[str, float], *, binary: bool, ranks: int
-    ) -> tuple[Solve, dict[str, float]]:
-        """Run `flexure_to evaluate`: the response of the density, and the energies of the solid cube."""
+    # ------------------------------------------------------------ the container
+    @contextmanager
+    def _folder(self) -> Iterator[Path]:
+        """A working folder. It is kept if asked for, and if the solver could not be used."""
         folder = Path(tempfile.mkdtemp(prefix="engibench-flexure3d-", dir=self.work_dir)).resolve()
         self.last_folder = folder
         keep = self.keep_files
         try:
-            write_inputs(folder, density, reference, binary=binary)
-            ended = self._launch(folder, ranks)
-            report = folder / "evaluation.json"
-            if report.is_file():
-                fields = json.loads(report.read_text(encoding="utf-8"))["fields"]
-                solid = {m: w for m, w in fields["raw"]["W"].items() if w is not None}
-                return _read_field(fields["continuum"]), solid
-            self._forget_kernels(ranks)
-            log = _log_tail(folder / "run.log")
-            if ended == "timeout":
-                return failed_solve(f"not solved within {self.timeout:g} s"), {}
-            if SOLVE_STARTED in log.full:
-                return failed_solve(f"the solver ended without a result: {log.last_line}"), {}
+            yield folder
+        except SolverRunError:
             keep = True
-            raise SolverRunError(f"flexure_to did not start: {ended}\nFiles: {folder}\nEnd of its output:\n{log.tail}")
+            raise
         finally:
             if not keep:
                 shutil.rmtree(folder, ignore_errors=True)
 
-    # ------------------------------------------------------------ the container
-    def _launch(self, folder: Path, ranks: int) -> str:
-        """Run the solver. Returns how it ended: "" for exit code 0, "timeout", or the error."""
-        argv = command(ranks, self.timeout)
+    def _unusable(self, end: _End) -> SolverRunError:
+        why = end.error or "it ended without a result"
+        if end.timed_out:
+            why = "its time limit was over before the first solve"
+        tail = "\n".join(end.log[-_LOG_LINES:])
+        return SolverRunError(f"flexure_to did not start: {why}\nFiles: {self.last_folder}\nEnd of its output:\n{tail}")
+
+    def _launch(self, folder: Path, program: Sequence[str], ranks: int, limit: float) -> _End:
+        """Run a program in the container. Its output goes to run.log."""
+        argv = command(program, ranks, limit)
+        error, timed_out = "", False
         with self._lock:
             try:
-                if self._execute is None:
-                    self._run_container(folder, argv, self._kernel_folder(ranks))
-                else:
+                if self._execute is not None:
                     self._execute(folder, argv)
-            except TimeoutError:
-                return "timeout"
-            except RuntimeError as error:
-                # `timeout` ends with 124, or with 137 if it had to kill the solver.
-                text = str(error)
-                return "timeout" if any(f"exit code {code}:" in text for code in (124, 137)) else text
-        return ""
+                else:
+                    container.run(
+                        argv,
+                        self.image,
+                        mounts=((str(source_dir()), SOURCE), (str(folder), WORK), (str(self._kernel_folder(ranks)), CACHE)),
+                        env=CONTAINER_ENVIRONMENT,
+                        sync_uid=True,
+                        timeout=limit + _KILL_AFTER_S + _CONTAINER_START_S,
+                    )
+            except TimeoutError as ended:
+                error, timed_out = str(ended), True
+            except RuntimeError as ended:
+                # `timeout` ends with 124, or with 137 if it had to kill the program.
+                error = str(ended)
+                timed_out = any(f"exit code {code}:" in error for code in (124, 137))
+        path = folder / "run.log"
+        text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+        lines = [line for line in text.splitlines() if line.strip()]
+        return _End(timed_out or any(solve_designs.TIMED_OUT in line for line in lines), error, lines)
 
     def _kernel_folder(self, ranks: int) -> Path:
         """The folder with the kernels that solves with this number of ranks have compiled."""
@@ -259,65 +413,69 @@ class FlexureRunner:
         if kernels is not None:
             kernels.cleanup()
 
-    def _run_container(self, folder: Path, argv: list[str], kernels: Path) -> None:
-        container.run(
-            argv,
-            self.image,
-            mounts=((str(source_dir()), SOURCE), (str(folder), WORK), (str(kernels), CACHE)),
-            env=CONTAINER_ENVIRONMENT,
-            sync_uid=True,
-            timeout=self.timeout + _KILL_AFTER_S + _CONTAINER_START_S,
-        )
 
-
-def command(ranks: int, timeout: float) -> list[str]:
+def command(program: Sequence[str], ranks: int, limit: float) -> list[str]:
     """The command line inside the container. Its output goes to run.log in the working folder.
 
-    Every solve goes through mpiexec, also with one rank, and has its own time limit.
+    Every program goes through mpiexec, also with one rank, and has a time limit.
     """
-    solver = [
-        *("timeout", f"--kill-after={_KILL_AFTER_S}", f"{timeout:g}"),
+    argv = [
+        *("timeout", f"--kill-after={_KILL_AFTER_S}", f"{limit:.15g}"),
         *("mpiexec", "-n", str(ranks), "bash", f"{SOURCE}/flexure_to/mpi_rank_cache.sh"),
-        *("python3", "-m", "flexure_to.cli", "evaluate", "--run", WORK, "--from", f"{WORK}/design.npz"),
-        *("--geometry", "raw", "--cutoff", "0", "--out", f"{WORK}/evaluation.json"),
+        *program,
     ]
-    return ["bash", "-c", f"exec {shlex.join(solver)} >{WORK}/run.log 2>&1"]
+    return ["bash", "-c", f"exec {shlex.join(argv)} >{WORK}/run.log 2>&1"]
 
 
-def write_inputs(folder: Path, density: npt.NDArray[Any], reference: Mapping[str, float], *, binary: bool) -> None:
-    """Write the files that `flexure_to evaluate` reads."""
-    settings = simulation_settings(density.shape[0], binary=binary)
-    (folder / "run.yaml").write_text(run_file(settings, "Written by EngiBench's Flexure3D."), encoding="utf-8")
-    grid = {"motions": {m: {"loads": [load(m)], "W0": [reference[m]]} for m in MOTIONS}}
-    (folder / "w0_grid.json").write_text(json.dumps(grid), encoding="utf-8")
-    np.savez_compressed(folder / "design.npz", rho_grid=np.asarray(density, dtype=np.float64))
+def write_designs(folder: Path, fields: Sequence[npt.NDArray[Any]], limits: Sequence[float]) -> None:
+    """Write what `solve_designs.py` reads, and the script itself."""
+    n = fields[0].shape[0]
+    for name, binary in (("density", False), ("binary", True)):
+        text = run_file(simulation_settings(n, binary=binary), _COMMENT)
+        (folder / f"{name}.yaml").write_text(text, encoding="utf-8", newline="\n")
+    np.savez_compressed(folder / "designs.npz", designs=np.stack([np.asarray(field, dtype=np.float64) for field in fields]))
+    task = {
+        "binary": [bool(np.isin(field, (0.0, 1.0)).all()) for field in fields],
+        "limits": list(limits),
+        "setup_limit": SETUP_LIMIT_S,
+    }
+    (folder / "task.json").write_text(json.dumps(task), encoding="utf-8")
+    shutil.copyfile(_SCRIPT, folder / _SCRIPT.name)
 
 
-def _number(value: Any) -> float:
-    return math.nan if value is None else float(value)
-
-
-def _read_field(field: Mapping[str, Any]) -> Solve:
-    failures = {m: f["message"] for m, f in (field.get("failures") or {}).items()}
-    for motion in MOTIONS:
-        if not math.isfinite(_number(field["alpha"].get(motion))):
+def _read_energies(report: Mapping[str, Any]) -> _Energies:
+    values = {m: math.nan if report["W"].get(m) is None else float(report["W"][m]) for m in MOTIONS}
+    failures = {m: failure["message"] for m, failure in report["failures"].items()}
+    for motion, energy in values.items():
+        if not math.isfinite(energy):
             failures.setdefault(motion, "no result")
-    return Solve(
-        alpha={m: _number(field["alpha"].get(m)) for m in MOTIONS},
-        stiffness={m: _number(field["K"].get(m)) for m in MOTIONS},
-        energy={m: _number(field["W"].get(m)) for m in MOTIONS},
-        failure="; ".join(f"{m}: {' '.join(text.split())}" for m, text in failures.items()),
-    )
+    return _Energies(values, "; ".join(f"{m}: {' '.join(text.split())}" for m, text in failures.items()))
 
 
-@dataclass(frozen=True)
-class _Log:
-    full: str
-    tail: str
-    last_line: str
+def _stop_reason(end_state: Mapping[str, Any]) -> str:
+    """Why an optimisation stopped early, from its summary; empty if it did not."""
+    if end_state["stopped"] != "failure":
+        return ""
+    failure = end_state["failure"]
+    return f"cycle {failure['cycle']} could not be solved: {failure.get('cause') or failure.get('exception')}"
 
 
-def _log_tail(path: Path) -> _Log:
-    full = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
-    lines = [line for line in full.splitlines() if line.strip()]
-    return _Log(full, "\n".join(lines[-_LOG_LINES:]), lines[-1] if lines else "no output")
+def _read_cycles(run: Path) -> tuple[npt.NDArray[np.float64] | None, list[dict[str, float]]]:
+    """The density of the last cycle with a readable snapshot, and the alphas up to this cycle."""
+    if not (run / "history.csv").is_file():
+        return None, []
+    with (run / "history.csv").open(newline="", encoding="utf-8") as stream:
+        cycles = [{m: float(row[f"alpha_{m}"]) for m in MOTIONS} for row in csv.DictReader(stream)]
+    # flexure_to writes the snapshot of a cycle after its line in the history. If it is
+    # stopped in between, the snapshot is missing or cut off.
+    while cycles and (density := _read_snapshot(run / f"cycle_{len(cycles):03d}.npz")) is None:
+        cycles.pop()
+    return (density, cycles) if cycles else (None, [])
+
+
+def _read_snapshot(path: Path) -> npt.NDArray[np.float64] | None:
+    try:
+        with np.load(path, allow_pickle=False) as data:
+            return np.asarray(data["rho_grid"], dtype=np.float64)
+    except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile):
+        return None

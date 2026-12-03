@@ -20,6 +20,8 @@ from engibench.problems.flexure3d.model.source import host_module
 if TYPE_CHECKING:
     import numpy.typing as npt
 
+_GREY = (0.2, 0.8)
+
 
 @dataclass(frozen=True)
 class DiscreteDesign:
@@ -34,18 +36,37 @@ class DiscreteDesign:
     failed_checks: tuple[str, ...]
     """The names of the checks it fails."""
 
+    grey_fraction: float
+    """Share of cells with a density between 0.2 and 0.8, as in the dataset's column."""
+
+    thresholded_fraction: float
+    """Share of cells that the thresholding changes, if only a little: those that are not 0 or 1."""
+
+    repaired_fraction: float
+    """Share of cells that change after the thresholding: filled contacts and removed parts."""
+
 
 def discretize(density: npt.NDArray[Any], cutoff: float) -> DiscreteDesign:
     """Threshold a density at `cutoff`, repair it as the exporter does, and check it for printing."""
     evaluate, export = host_module("evaluate"), host_module("export")
+    thresholded = (density >= cutoff).astype(np.float32)
     try:
         geometry = evaluate.exported_geometry(density, cutoff, pitch=CUBE_SIZE_MM / density.shape[0])
     except ValueError as error:
         if "empty" not in str(error):
             raise
-        return DiscreteDesign(np.zeros(density.shape, dtype=np.float32), printable=False, failed_checks=("empty",))
-    gate = export.printability_gate(geometry).to_dict()
-    # The exporter works in the order x, y, z; designs are stored as z, y, x.
-    design = np.transpose(np.asarray(geometry.solid), (2, 1, 0)).astype(np.float32)
-    failed = tuple(name for name, check in gate["checks"].items() if not check["ok"])
-    return DiscreteDesign(design, printable=bool(gate["ok"]), failed_checks=failed)
+        design, printable, failed = np.zeros_like(thresholded), False, ("empty",)
+    else:
+        gate = export.printability_gate(geometry).to_dict()
+        # The exporter works in the order x, y, z; designs are stored as z, y, x.
+        design = np.transpose(np.asarray(geometry.solid), (2, 1, 0)).astype(np.float32)
+        printable = bool(gate["ok"])
+        failed = tuple(name for name, check in gate["checks"].items() if not check["ok"])
+    return DiscreteDesign(
+        design,
+        printable=printable,
+        failed_checks=failed,
+        grey_fraction=float(np.mean((density > _GREY[0]) & (density < _GREY[1]))),
+        thresholded_fraction=float(np.mean(thresholded != density)),
+        repaired_fraction=float(np.mean(design != thresholded)),
+    )

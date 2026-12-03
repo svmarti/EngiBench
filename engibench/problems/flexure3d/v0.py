@@ -1,8 +1,10 @@
 """Three-dimensional compliant mechanism (flexure) with a prescribed stiffness response."""
 
+from collections.abc import Mapping, Sequence
 import dataclasses
 from dataclasses import dataclass
 from typing import Annotated, Any
+import warnings
 
 from gymnasium import spaces
 from matplotlib.figure import Figure
@@ -12,15 +14,23 @@ import numpy.typing as npt
 
 from engibench.constraint import bounded
 from engibench.constraint import check_field_constraints
+from engibench.constraint import constraint
 from engibench.constraint import Criticality
 from engibench.constraint import greater_than
 from engibench.constraint import IMPL
 from engibench.constraint import THEORY
 from engibench.core import ObjectiveDirection
+from engibench.core import OptiStep
 from engibench.core import Problem
 from engibench.core import SimulationResult
+from engibench.problems.flexure3d.model import source
 from engibench.problems.flexure3d.model.discrete import DiscreteDesign
 from engibench.problems.flexure3d.model.discrete import discretize
+from engibench.problems.flexure3d.model.request import INITIAL_DESIGNS
+from engibench.problems.flexure3d.model.request import MIN_DENSITY
+from engibench.problems.flexure3d.model.request import optimization_settings
+from engibench.problems.flexure3d.model.request import request_of_row
+from engibench.problems.flexure3d.model.request import starting_density
 from engibench.problems.flexure3d.model.runner import failed_solve
 from engibench.problems.flexure3d.model.runner import FlexureRunner
 from engibench.problems.flexure3d.model.settings import MOTIONS
@@ -41,7 +51,23 @@ TargetAlpha = Annotated[
 """A target for one motion. The dataset covers about 0.01 to 0.98."""
 
 
-def alpha_error(alpha: dict[str, float], target: dict[str, float]) -> float:
+@constraint(categories=IMPL)
+def compliant_set(value: Sequence[str]) -> None:
+    """Check the names of the compliant motions."""
+    assert not isinstance(value, str), f"{value!r} is a text; give a tuple of motions"
+    assert value, "no compliant motion"
+    assert set(value) <= set(MOTIONS), f"{value} has motions that are not in {MOTIONS}"
+    assert len(set(value)) == len(value), f"{value} has a motion twice"
+    assert len(value) < len(MOTIONS), "at least one motion must stay stiff"
+
+
+@constraint(categories=IMPL)
+def known_start(value: str) -> None:
+    """Check the name of the starting design."""
+    assert value in INITIAL_DESIGNS, f"{value!r} ∉ {INITIAL_DESIGNS}"
+
+
+def alpha_error(alpha: Mapping[str, float], target: Mapping[str, float]) -> float:
     """Mean over the six motions of `abs(alpha - target) / target`.
 
     A motion without a result (NaN) counts with the largest deviation that a design can
@@ -74,10 +100,57 @@ class Flexure3DSimulationResult(SimulationResult):
     """Mean density of the design that was solved."""
 
     printable: bool
-    """Whether the thresholded design passes the print check."""
+    """Whether the thresholded and repaired design passes the print check."""
 
     failed_print_checks: tuple[str, ...]
     """The print checks that it fails."""
+
+    grey_fraction: float
+    """Share of cells of the given design with a density between 0.2 and 0.8."""
+
+    thresholded_fraction: float
+    """Share of cells that the thresholding changes: those with a density other than 0 and 1."""
+
+    repaired_fraction: float
+    """Share of cells that the repair changes after the thresholding.
+
+    If it is large, the design that was solved with `discrete=True` is not the one that was
+    given: random noise becomes a nearly solid body that passes the print check.
+    """
+
+    flexure_to: str
+    """The version of flexure_to, and whether it is the copy in EngiBench."""
+
+
+@dataclass
+class Flexure3DOptiStep(OptiStep):
+    """One cycle of the optimisation. `step` is its number, starting with 1."""
+
+    alpha: dict[str, float] = dataclasses.field(default_factory=dict)
+    """The alphas of the continuous density of this cycle."""
+
+
+@dataclass
+class Flexure3DOptimizationResult:
+    """The design of an optimisation and how it came about."""
+
+    design: npt.NDArray[np.float32]
+    """The design: the thresholded and repaired one, or the density with `discrete=False`."""
+
+    density: npt.NDArray[np.float32]
+    """The continuous density of the last recorded cycle."""
+
+    history: list[Flexure3DOptiStep]
+    """One entry for every recorded cycle."""
+
+    finished: bool
+    """Whether the optimisation did all its cycles or converged before."""
+
+    failure: str
+    """Why it ended early; empty if `finished`."""
+
+    flexure_to: str
+    """The version of flexure_to, and whether it is the copy in EngiBench."""
 
 
 class Flexure3D(Problem[npt.NDArray]):
@@ -93,19 +166,21 @@ class Flexure3D(Problem[npt.NDArray]):
 
     **Conditions:** the target response. `alpha_<motion>` is the stiffness in this motion
     over that of the solid cube: 1 is as stiff as the cube, 0.1 is ten times softer. A
-    useful flexure is soft in one to three motions and stiff in the others.
+    useful flexure is soft in some motions and stiff in the others.
 
     **Objective:** `alpha_error`, the mean over the six motions of
     `abs(alpha - target) / target`. A design that cannot be solved gets the largest error
-    that is possible for its target, not an exception (see :func:`alpha_error`).
+    that is possible for its target, not an exception (see
+    :func:`~engibench.problems.flexure3d.v0.alpha_error`).
 
     **Simulation:** linear elasticity with flexure_to, a Firedrake code. By default the
     design is first turned into the 0/1 design that would be printed: it is thresholded,
     contacts along edges and corners are filled, and parts without a connection between
     the two faces are removed. With `discrete=False` the density is solved as it is.
 
-    Needs a container runtime and flexure_to
-    (see :mod:`engibench.problems.flexure3d.model.source`).
+    **Optimization:** topology optimisation with flexure_to, about 8 CPU-hours per design.
+
+    Simulating and optimising need a container runtime. Nothing else has to be installed.
     """
 
     version = 0
@@ -139,16 +214,24 @@ class Flexure3D(Problem[npt.NDArray]):
 
     @dataclass
     class Config(Conditions):
-        """The target response and the settings of the simulation."""
+        """The target response and the settings of the simulation and the optimisation."""
 
         n: Annotated[int, bounded(lower=4).category(IMPL), bounded(lower=16, upper=48).warning().category(IMPL)] = 32
         """Number of elements per edge of the cube. The dataset has 32."""
         discrete: bool = True
-        """Solve the thresholded and repaired 0/1 design instead of the density itself"""
+        """Solve, or return from `optimize`, the thresholded and repaired 0/1 design instead of the density itself"""
         cutoff: Annotated[float, bounded(lower=1e-3, upper=1.0).category(IMPL)] = 0.5
         """Cells with at least this density are solid in the discrete design."""
         ranks: Annotated[int, bounded(lower=1).category(IMPL)] = 4
-        """Number of MPI processes"""
+        """Number of MPI processes. The dataset was made with 16."""
+        compliant: Annotated[tuple[str, ...], compliant_set] = ("rx",)
+        """Optimisation: the motions that shall be soft. Their targets are upper limits for the optimiser."""
+        n_cycles: Annotated[int, bounded(lower=1).category(IMPL)] = 80
+        """Optimisation: number of cycles"""
+        initial_design: Annotated[str, known_start] = "solid"
+        """Optimisation: what it starts from without a starting point, `solid` or `random`"""
+        seed: int = 0
+        """Optimisation: the seed of the random start"""
 
     config: Config
 
@@ -158,13 +241,13 @@ class Flexure3D(Problem[npt.NDArray]):
         """Initialize the problem.
 
         Args:
-            seed: The random seed for the problem.
+            seed: The random seed for the problem, and for a random start of `optimize`.
             dataset: Optional in-memory dataset, used instead of the one on the Hub.
             runner: Optional solver, for another time limit or other folders.
             kwargs: Arguments are passed to :class:`Flexure3D.Config`.
         """
         super().__init__(seed=seed)
-        self.config = self.Config(**kwargs)
+        self.config = self.Config(seed=seed, **kwargs)
         self._raise_config_errors(self.config)
         self.conditions = upcast(self.config)
         n = self.config.n
@@ -180,34 +263,167 @@ class Flexure3D(Problem[npt.NDArray]):
     def simulate_verbose(self, design: npt.NDArray, config: dict[str, Any] | None = None) -> Flexure3DSimulationResult:
         """Solve the six motions and compare the response with the target.
 
+        For many designs, :meth:`simulate_batch` is faster.
+
         Args:
             design: The density, an array of shape `(n, n, n)` with values from 0 to 1.
             config: Overrides for fields of :class:`Flexure3D.Config`.
 
         Returns:
-            The objective, the six alphas and stiffnesses, and the print check. A design
-            that cannot be solved gives a result with `solve_complete=False`.
+            The objective, the six alphas and stiffnesses, the print check, and how much the
+            thresholding and the repair change. A design that cannot be solved gives a result
+            with `solve_complete=False`.
         """
-        resolved = dataclasses.replace(self.config, **(config or {}))
-        self._raise_config_errors(resolved)
-        density = self._checked_design(design, resolved.n)
-        printed = discretize(density, resolved.cutoff)
-        solved = printed.design if resolved.discrete else density
-        if solved.any():
-            solve = self._runner.solve(solved, binary=bool(np.isin(solved, (0.0, 1.0)).all()), ranks=resolved.ranks)
-        else:
-            solve = failed_solve("the design is empty" + (" after thresholding" if resolved.discrete else ""))
-        target = {m: getattr(resolved, f"alpha_{m}") for m in MOTIONS}
-        return Flexure3DSimulationResult(
-            objective_values=np.array([alpha_error(solve.alpha, target)]),
-            alpha=solve.alpha,
-            stiffness=solve.stiffness,
-            solve_complete=solve.complete,
-            failure=solve.failure,
-            solid_fraction=float(solved.mean()),
-            printable=printed.printable,
-            failed_print_checks=printed.failed_checks,
+        (result,) = self.simulate_batch([design], config)
+        return result
+
+    def simulate_batch(
+        self,
+        designs: Sequence[npt.NDArray],
+        config: dict[str, Any] | None = None,
+        targets: Sequence[Mapping[str, Any]] | None = None,
+    ) -> list[Flexure3DSimulationResult]:
+        """Solve many designs in one container.
+
+        The results are the same as with :meth:`simulate_verbose`, without the start of the
+        container for every design. A design that cannot be solved has no effect on the others.
+
+        Args:
+            designs: The densities, each an array of shape `(n, n, n)` with values from 0 to 1.
+            config: Overrides for fields of :class:`Flexure3D.Config`, for all designs.
+            targets: One target per design, if they differ: the conditions `alpha_tx` to
+                `alpha_rz`. What a target leaves out is taken from the configuration.
+
+        Returns:
+            One result per design, in the same order.
+        """
+        resolved = self._resolve(config)
+        goals = self._goals(resolved, targets, len(designs))
+        densities = [self._checked_design(design, resolved.n) for design in designs]
+        printed = [discretize(density, resolved.cutoff) for density in densities]
+        fields = [p.design for p in printed] if resolved.discrete else densities
+        empty = "the design is empty" + (" after thresholding" if resolved.discrete else "")
+        solved = iter(self._runner.solve([field for field in fields if field.any()], ranks=resolved.ranks))
+        flexure_to = source.description()
+        results = []
+        for field, p, goal in zip(fields, printed, goals, strict=True):
+            solve = next(solved) if field.any() else failed_solve(empty)
+            results.append(
+                Flexure3DSimulationResult(
+                    objective_values=np.array([alpha_error(solve.alpha, goal)]),
+                    alpha=solve.alpha,
+                    stiffness=solve.stiffness,
+                    solve_complete=solve.complete,
+                    failure=solve.failure,
+                    solid_fraction=float(field.mean()),
+                    printable=p.printable,
+                    failed_print_checks=p.failed_checks,
+                    grey_fraction=p.grey_fraction,
+                    thresholded_fraction=p.thresholded_fraction,
+                    repaired_fraction=p.repaired_fraction,
+                    flexure_to=flexure_to,
+                )
+            )
+        return results
+
+    def optimize(
+        self, starting_point: npt.NDArray | None = None, config: dict[str, Any] | None = None
+    ) -> tuple[npt.NDArray[np.float32], list[Flexure3DOptiStep]]:
+        """Optimise a flexure with compliant motions below given limits.
+
+        The optimiser makes the motions in `compliant` at most as stiff as their targets and
+        all others as stiff as possible. It does not use the targets of the others, but the
+        objective in the history measures all six. The dataset was made in the same way:
+        :meth:`config_of_row` gives the configuration of a row.
+
+        **Cost:** a run with the default settings takes about 30 minutes with 16 ranks, which is
+        8 CPU-hours, and up to 24 GB of memory. It can therefore not be used to improve
+        every design of a generator, as some metrics for other problems do. Evaluate such
+        designs by simulating them.
+
+        **History:** one step per cycle, with the objective of that cycle's continuous density.
+        The returned design is thresholded, so its objective differs; `simulate` computes it.
+        The density is blurred in the first half of the cycles and becomes sharper after that.
+
+        Args:
+            starting_point: The density to start from, an array of shape `(n, n, n)` with values
+                from 0 to 1. It is only a start: the optimiser's filter of 4 mm blurs it in the
+                first cycle, and a run from here is not comparable with one of the dataset. With
+                None, the run starts from `initial_design` (and `seed`) of the configuration.
+            config: Overrides for fields of :class:`Flexure3D.Config`.
+
+        Returns:
+            The design of the last cycle and the history. With `discrete=True` the design is
+            thresholded and repaired. A run that ends early is returned with what it reached
+            and a warning; :meth:`optimize_verbose` also says why.
+        """
+        result = self.optimize_verbose(starting_point, config)
+        if not result.finished:
+            warnings.warn(
+                f"The optimisation ended after {len(result.history)} cycles and is not finished: {result.failure}",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+        return result.design, result.history
+
+    def optimize_verbose(
+        self, starting_point: npt.NDArray | None = None, config: dict[str, Any] | None = None
+    ) -> Flexure3DOptimizationResult:
+        """Optimise as :meth:`optimize` does, and return more about it.
+
+        Args:
+            starting_point: As for :meth:`optimize`.
+            config: Overrides for fields of :class:`Flexure3D.Config`.
+
+        Returns:
+            The design, its continuous density, the history, and whether the run is finished. If
+            not even the first cycle could be solved, the design is the one the run started from.
+        """
+        resolved = self._resolve(config)
+        (goal,) = self._goals(resolved, None, 1)
+        start = None
+        if starting_point is not None:
+            start = np.maximum(self._checked_design(starting_point, resolved.n), MIN_DENSITY)
+        settings = optimization_settings(
+            resolved.n,
+            {m: goal[m] for m in resolved.compliant},
+            n_cycles=resolved.n_cycles,
+            initial_design=resolved.initial_design,
+            seed=resolved.seed,
         )
+        run = self._runner.optimize(settings, ranks=resolved.ranks, start=start)
+        density = run.density if run.density is not None else start
+        if density is None:
+            density = starting_density(resolved.n, initial_design=resolved.initial_design, seed=resolved.seed)
+        continuous = np.clip(density, 0.0, 1.0).astype(np.float32)
+        return Flexure3DOptimizationResult(
+            design=discretize(density, resolved.cutoff).design if resolved.discrete else continuous,
+            density=continuous,
+            history=[
+                Flexure3DOptiStep(obj_values=np.array([alpha_error(alpha, goal)]), step=cycle, alpha=alpha)
+                for cycle, alpha in enumerate(run.cycles, start=1)
+            ],
+            finished=not run.failure,
+            failure=run.failure,
+            flexure_to=source.description(),
+        )
+
+    @staticmethod
+    def config_of_row(row: Mapping[str, Any]) -> dict[str, Any]:
+        """The configuration with which `optimize` repeats the optimisation of a dataset row.
+
+        Two runs of the same request differ a little, because rounding errors grow from cycle
+        to cycle. The number of ranks is the one of the dataset, 16; with another one the
+        difference can be larger.
+
+        Args:
+            row: A row of the dataset.
+
+        Returns:
+            Fields of :class:`Flexure3D.Config`: compliant motions, their caps as targets, the
+            response of the row as the other targets, the start, and the number of ranks.
+        """
+        return request_of_row(row)
 
     def discretize(self, design: npt.NDArray, cutoff: float | None = None) -> DiscreteDesign:
         """The 0/1 design that `simulate` solves with `discrete=True`, and its print check."""
@@ -255,6 +471,26 @@ class Flexure3D(Problem[npt.NDArray]):
         if open_window:
             plt.show()
         return figure
+
+    def _resolve(self, config: dict[str, Any] | None) -> Config:
+        resolved = dataclasses.replace(self.config, **(config or {}))
+        self._raise_config_errors(resolved)
+        return resolved
+
+    def _goals(self, config: Config, targets: Sequence[Mapping[str, Any]] | None, number: int) -> list[dict[str, float]]:
+        """The target of every design by motion."""
+        if targets is None:
+            configs = [config] * number
+        else:
+            if len(targets) != number:
+                raise ValueError(f"There are {number} designs, but {len(targets)} targets.")
+            unknown = sorted({key for target in targets for key in target} - set(self.conditions_keys))
+            if unknown:
+                raise ValueError(f"A target has the keys {self.conditions_keys}, but these were given too: {unknown}.")
+            configs = [dataclasses.replace(config, **target) for target in targets]
+            for changed in configs:
+                self._raise_config_errors(changed)
+        return [{m: getattr(c, f"alpha_{m}") for m in MOTIONS} for c in configs]
 
     @staticmethod
     def _raise_config_errors(config: Config) -> None:

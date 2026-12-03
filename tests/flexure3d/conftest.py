@@ -5,17 +5,16 @@ increments per motion), reduced to the files and values the row code reads. Its
 discrete design was never solved as a plain 0/1 field; the tests that need such a
 solve invent the result (`plain` in `test_assemble_row.py`).
 
-A few tests compare with flexure_to itself. They need a clone of TO_fixtures,
-named by the environment variable `FLEXURE_TO_FIXTURES_DIR`, and are skipped
-without it. Firedrake is not needed.
+A few tests compare with flexure_to itself: the copy in the package, or the clone that the
+environment variable `FLEXURE_TO_FIXTURES_DIR` names. Firedrake is not needed.
 """
 
-import os
 from pathlib import Path
 import shutil
 
 import pytest
 
+from engibench.problems.flexure3d.model.source import source_dir
 from tools.flexure3d.dataset.sample_spec import SampleSpec
 
 DATA = Path(__file__).parent / "data" / "a1"
@@ -40,10 +39,7 @@ def sample(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def to_fixtures() -> Path:
-    """The TO_fixtures clone; skips the test if there is none."""
-    path = os.environ.get("FLEXURE_TO_FIXTURES_DIR")
-    if not path or not (Path(path) / "flexure_to" / "cli.py").is_file():
-        pytest.skip("FLEXURE_TO_FIXTURES_DIR does not name a clone of TO_fixtures")
+    """The folder that contains flexure_to."""
     for module in ("yaml", "scipy"):
         pytest.importorskip(module)
-    return Path(path)
+    return source_dir()
