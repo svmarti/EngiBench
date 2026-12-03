@@ -170,8 +170,7 @@ class Flexure3D(Problem[npt.NDArray]):
 
     **Objective:** `alpha_error`, the mean over the six motions of
     `abs(alpha - target) / target`. A design that cannot be solved gets the largest error
-    that is possible for its target, not an exception (see
-    :func:`~engibench.problems.flexure3d.v0.alpha_error`).
+    that is possible for its target, not an exception (see the function `alpha_error`).
 
     **Simulation:** linear elasticity with flexure_to, a Firedrake code. By default the
     design is first turned into the 0/1 design that would be printed: it is thresholded,
@@ -180,7 +179,7 @@ class Flexure3D(Problem[npt.NDArray]):
 
     **Optimization:** topology optimisation with flexure_to, about 8 CPU-hours per design.
 
-    Simulating and optimising need a container runtime. Nothing else has to be installed.
+    Simulating and optimising need a container runtime and scipy.
     """
 
     version = 0

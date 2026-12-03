@@ -1,19 +1,21 @@
 # Flexure3D
 
 Design a flexure, a compliant mechanism in one piece, that has a given stiffness in each of
-six motions. The problem, its conditions and its objective are described in the docstring
-of `Flexure3D` in [v0.py](v0.py).
+six motions. The problem, its conditions, the dataset and the limits are described on the
+[documentation page](../../../docs/problems/flexure3d.md). This file is about the package.
 
 ## Requirements
 
 - A container runtime that EngiBench supports (Docker, Podman or Apptainer). The image is
   the stock `firedrakeproject/firedrake:2026.4.2`, about 2.7 GB to download.
-- flexure_to, the Firedrake code that simulates and optimises. Set
-  `FLEXURE_TO_FIXTURES_DIR` to a clone of `IDEALLab/TO_fixtures` at the tag `v1.5.2`.
 - scipy: `pip install "engibench[flexure3d]"`.
 
-Loading the dataset, drawing a random design and rendering need neither the container nor
-flexure_to.
+Loading the dataset, drawing a random design, thresholding and rendering need no container.
+
+`flexure_to`, the Firedrake code that simulates and optimises, is part of the package
+(`vendor/`, see [SOURCE.md](vendor/SOURCE.md)). To work with another version of it, set the
+environment variable `FLEXURE_TO_FIXTURES_DIR` to a clone of `IDEALLab/TO_fixtures`. Every result
+says in `flexure_to` which version was used, and whether it was the copy.
 
 ## Usage
 
@@ -22,38 +24,48 @@ from engibench.problems.flexure3d import Flexure3D
 
 problem = Flexure3D(seed=0)
 design, index = problem.random_design()
-target = {key: problem.dataset["train"][index][key] for key in problem.conditions_keys}
-result = problem.simulate_verbose(design, target)
-print(result.objective_values, result.alpha, result.printable)
+row = problem.dataset["train"][index]
+target = {key: row[key] for key in problem.conditions_keys}
+
+result = problem.simulate_verbose(design, target)  # one design
+results = problem.simulate_batch([design] * 3, targets=[target] * 3)  # many designs, one container
+best, history = problem.optimize(config=problem.config_of_row(row))  # about 8 CPU-hours
 ```
 
-The stored response of a design is the target here, so the objective is zero up to the
-tolerance of the solver.
+The stored response of a design is the target here, so the objective of the simulation is
+zero up to the tolerance of the solver.
 
 A design that cannot be solved, for example an empty one, gives a result with
 `solve_complete=False` and the largest objective that is possible for its target. An
-exception means that the solver could not be used at all: no container runtime, no
-flexure_to, or a container that does not start.
+exception means that the solver could not be used at all: no container runtime, or a container
+that does not start.
 
 ## Time and files
 
-- One call with `n` = 32 took about 70 s with the default of 4 ranks and 55 s with 16 (AMD
-  EPYC 7763). Most of it is the start of the solver, so more ranks help little.
-- The first solve also compiles Firedrake's kernels, about 25 s more. They are kept in a
-  temporary folder as long as the `Flexure3D` object lives, so use one object for many
-  designs. Another number of `ranks` compiles its own, and so does the first solve after one
-  that was stopped.
-- One solve has a limit of 30 minutes. `Flexure3D(runner=FlexureRunner(CONTAINER_IMAGE, timeout=...))`
-  changes it.
+- Solving one design with `n` = 32 takes 12 to 18 s with the default of 4 ranks and 6 to 8 s
+  with 16 (AMD EPYC 7763). The start of the container and of Firedrake comes on top.
+- The first call also solves the solid cube, to check the reference energies (below), and compiles
+  Firedrake's kernels, which takes about half a minute. The kernels are kept in a temporary folder
+  as long as the `Flexure3D` object lives, so use one object for all calls. Another
+  number of `ranks` compiles its own, and so does the first call after one that was stopped.
+- An optimisation writes about 150 MB into the temporary folder and deletes it at the end.
+- Solving one design has a limit of 30 minutes, an optimisation one of 12 hours.
+  `Flexure3D(runner=FlexureRunner(CONTAINER_IMAGE, timeout=..., optimization_timeout=...))`
+  changes them, and `keep_files=True` keeps the files of every call.
 - `alpha` refers to the strain energies of the solid cube. They are shipped for `n` = 16, 24
   and 32. For another `n` they are solved once and kept in `~/.cache/engibench/flexure3d`.
 
 ## Tests
 
-`tests/test_flexure3d.py` needs no container. The shared test of `simulate` solves the row of
-the dataset that seed 1 draws. When the dataset changes, it draws another row, and the value in
-`tests/reference/simulate/problems.flexure3d.v0.Flexure3D.json` has to change with it:
-`pytest -m slow tests/test_flexure3d.py` notices this without a solve.
+`tests/test_flexure3d.py` needs no container. `pytest -m slow tests/test_flexure3d.py` also tests
+all rows of the dataset, and that the reference value of the shared `simulate` test belongs to them.
+
+That value and the numbers on the documentation page have to change with every upload of the
+dataset. One command does it:
+
+```bash
+python -m tools.flexure3d.after_upload
+```
 
 ## Layout
 
@@ -61,8 +73,11 @@ the dataset that seed 1 draws. When the dataset changes, it draws another row, a
 | --- | --- |
 | `v0.py` | The problem class |
 | `model/settings.py` | The physical setup, as settings of flexure_to. Standard library only |
-| `model/source.py` | Where flexure_to comes from |
+| `model/request.py` | What an optimisation is asked for, also from a row of the dataset |
+| `model/runner.py` | Solves and optimisations in the container |
+| `model/solve_designs.py` | The script that solves a list of designs inside the container |
 | `model/discrete.py` | Thresholding, repair and print check |
-| `model/runner.py` | One solve in the container |
 | `model/symmetry.py` | Mirrored and swapped designs and their responses |
 | `model/reference_energies.json` | Strain energies of the solid cube |
+| `model/source.py` | Where flexure_to comes from |
+| `vendor/` | The unchanged copy of flexure_to with its licences |
