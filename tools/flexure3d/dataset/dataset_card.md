@@ -4,7 +4,7 @@ Three-dimensional flexures (compliant mechanisms in one piece) from topology opt
 
 **Status: {{STATUS}}** Until the dataset is final, rows can move between the splits when a new version is published.
 
-**Licence:** not decided yet. Ask before you use the data beyond looking at it.
+**Licence:** [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/), as for all EngiBench datasets. You may use and change the data for non-commercial purposes if you name the source and share your version under the same licence.
 
 ```python
 from datasets import load_dataset
@@ -22,7 +22,9 @@ A cube of 40 mm is divided into 32 x 32 x 32 elements. Its bottom face is fixed.
 
 **`alpha`** of a motion is the strain energy of the design divided by that of the solid cube under the same motion. In this linear setting it is the ratio of the stiffnesses: 1 is as stiff as the solid cube, 0.1 is ten times softer.
 
-Every design comes from an optimisation that keeps the alphas of one to three *compliant* motions below given caps and makes the other motions as stiff as possible.
+**The responses hold for small strokes.** They were computed at the strokes above, but in a linear model an alpha does not depend on the stroke. A real flexure that is bent far is stiffer or softer than that, and it can behave differently in `+x` and `-x`. The dataset says nothing about this.
+
+Every design comes from an optimisation that keeps the alphas of one to five *compliant* motions below given caps and makes the other motions as stiff as possible. Sets of compliant motions that differ only by exchanging x and y are one class. This version has designs of {{N_CLASSES}} of the 38 classes. The caps are spread evenly on a logarithmic scale, independently for every motion: from 0.02 to 0.30 for a single compliant motion and from 0.05 to 0.30 for sets. (The pilot also has 0.40 for single motions.)
 
 ## A row
 
@@ -34,11 +36,11 @@ Every design comes from an optimisation that keeps the alphas of one to three *c
 | `alpha_tx` ... `alpha_rz` | The response of `optimal_design`, solved as it is. These are the conditions of the EngiBench problem. |
 | `optimal_design_continuous` | The density from the optimiser, between 0 and 1. |
 | `alpha_continuous_*` | The response of `optimal_design_continuous`. |
-| `alpha_export_*` | The response of the discrete design as the optimisation code reports it. There, empty cells have the density 0.001 instead of 0, which makes compliant motions about 6 % stiffer (median of the pilot). Do not mix it with `alpha_*`. |
-| `compliant_class` | The set of compliant motions, for example `tx-ry`. Sets that differ only by exchanging x and y have the same name. |
+| `alpha_export_*` | The response of the discrete design as the optimisation code reports it. There, empty cells have the density 0.001 instead of 0, which makes compliant motions about {{EXPORT_EFFECT}} stiffer (median). Do not mix it with `alpha_*`. |
+| `compliant_class`, `n_compliant` | The class of the compliant motions, for example `tx-ry`, and their number. Sets that differ only by exchanging x and y have the same class. |
 | `compliant_*`, `cap_*` | What the optimiser was asked for. The caps are limits, not targets: use `alpha_*` as the label. |
 | `initial_design`, `seed` | The optimiser started from a solid cube or from a random density. |
-| `request_id` | The same for rows that repeat exactly the same request. |
+| `request_id` | The same for rows that answer the same request. |
 | `sample_id`, `block` | Name of the sample, and the production block (empty for the pilot). |
 | `cycles_done`, `cycles_requested`, `stop_reason` | Whether the optimisation finished. |
 | `gate_ok`, `gate_failed_checks` | Whether the discrete design passes the print check, and what it fails. |
@@ -51,14 +53,13 @@ Every design comes from an optimisation that keeps the alphas of one to three *c
 
 ## Splits
 
-| Split | Rows |
-| --- | ---: |
-{{SIZES}}
-
 - **`train`, `val` and `test`** hold the rows whose optimisation finished, whose responses are complete and whose design passes the print check.
-- **`flagged`** holds all other rows. They are valid pairs of design and response, but the designs are unfinished or nearly solid. Leave them out of training and evaluation.
-- **Rows with the same compliant motions and caps are always in the same split,** whatever their starting design.
-- **Rows per class of compliant motions:** {{CLASSES}} ({{TOTAL}} in total).
+- **`flagged`** holds all other rows. They are valid pairs of design and response, but the designs are unfinished or nearly solid. Leave them out of training and evaluation. Where an optimisation stopped early, the request was usually run again; the finished row has the same `request_id` and is in another split.
+- **Rows with the same compliant motions and caps are always in the same split,** whatever their starting design. Flagged rows are the only exception.
+
+Rows per class of compliant motions:
+
+{{CLASSES}}
 
 ## Symmetry
 
@@ -74,8 +75,12 @@ Eight images were solved as a check: every alpha agreed with the prediction with
 ## How exact are the labels?
 
 - **Simulating a stored design again** gives the stored alphas, up to the tolerance of the solver.
-- **Asking the optimiser for the same design again** gives the same one where the design is mirror-symmetric (two requests, repeated 3 and 2 times, within 0.02 %). Where it is not, the runs drift apart: for a compliant `tz` with a cap of 0.05, repeated runs differ by up to 3.5 % in an alpha of the continuous design and 8.6 % of the discrete one. A model cannot be expected to hit a target more closely than that.
 - **Different designs can have the same response.** Judge a generated design by simulating it, not by comparing its cells with a design of the dataset.
+- **Asking the optimiser for the same design again** gives a slightly different one. Two runs of the same request differ by rounding errors, which grow from cycle to cycle. They grow most where a run starts symmetric and loses its symmetry on the way, because they then decide the direction. That happens mostly with a solid start and a compliant `tz`. This is the noise of the optimiser and not of the labels: every label belongs to the design in its own row.
+
+Some requests were run more than once to measure this. For each of them, the table takes the alpha that differs most between the finished runs:
+
+{{REPEATS}}
 
 ## How it was made
 
@@ -84,5 +89,6 @@ Eight images were solved as a check: every alpha agreed with the prediction with
 | Optimiser and solver | flexure_to {{FLEXURE_TO}}, on Firedrake {{FIREDRAKE}} |
 | Scripts | [EngiBench fork](https://github.com/svmarti/EngiBench), commit {{ENGIBENCH_COMMIT}} |
 | Optimisation | {{CYCLES}} cycles of the method of moving asymptotes, density filter of 4 mm, projection from cycle 41 on |
+| Linear solver | stops after 1,000 iterations; after 300 in the pilot and in block 1, where some runs stopped early because of it. A run that finished is not affected by the limit |
 | Elements | eight-node bricks with a constant pressure per element |
 | Runs | {{RANKS}} MPI processes each, {{CPU_HOURS}} CPU-hours in total, on the Euler cluster of ETH Zurich |

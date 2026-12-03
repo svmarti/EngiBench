@@ -8,6 +8,8 @@ Face `datasets` library loads, locally or from the Hub:
 
 `train`, `val` and `test` hold the rows that finished all cycles, have complete
 evaluations and pass the print check. All other rows are in a fourth split, `flagged`.
+Where a request was run again because its first run stopped, the first row is thus in
+`flagged` and the finished one in another split. They share the `request_id`.
 
 The split is 80 / 10 / 10 and deterministic. Rows with the same compliant motions and
 caps stay together, whatever their starting design: repeats and different starts often end
@@ -17,8 +19,9 @@ proportion, up to rounding.
 
     python -m tools.flexure3d.dataset.build_hf_dataset --status TEXT --out FOLDER ROWS... [--push]
 
-ROWS are folders that contain one folder per row. `--push` uploads FOLDER to the
-dataset of the problem class. It needs a login (`hf auth login`).
+ROWS are folders that contain one folder per row, for example one for every batch.
+`--push` uploads FOLDER to the dataset of the problem class. It needs a login
+(`hf auth login`).
 """
 
 from __future__ import annotations
@@ -49,7 +52,7 @@ from engibench.problems.flexure3d.v0 import DATASET_ID
 from .assemble_row import load_row
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
 
     from .assemble_row import Row
 
@@ -70,6 +73,7 @@ COLUMNS: dict[str, Any] = {
     "request_id": Value("string"),
     "compliant_class": Value("string"),
     "block": Value("int32"),
+    "n_compliant": Value("int32"),
     **{f"compliant_{m}": Value("bool") for m in MOTIONS},
     **{f"cap_{m}": Value("float64") for m in MOTIONS},
     "initial_design": Value("string"),
@@ -99,8 +103,9 @@ COLUMNS: dict[str, Any] = {
     "cpu_hours": Value("float64"),
     "timestamp_utc": Value("string"),
 }
-"""The columns and their types. Their names are the ones of the rows, with two exceptions:
-`optimal_design` is `design_discrete`, and `alpha_<motion>` is `alpha_discrete_<motion>`."""
+"""The columns and their types. Their names are the ones of the rows, with three exceptions:
+`optimal_design` is `design_discrete`, `alpha_<motion>` is `alpha_discrete_<motion>`, and
+`n_compliant` is the number of compliant motions."""
 
 
 def record(row: Row) -> dict[str, Any]:
@@ -109,16 +114,23 @@ def record(row: Row) -> dict[str, Any]:
         "optimal_design": row.arrays["design_discrete"].astype(np.float32).tolist(),
         "optimal_design_continuous": row.arrays["design_continuous"].astype(np.float32).tolist(),
         **{f"alpha_{m}": row.scalars[f"alpha_discrete_{m}"] for m in MOTIONS},
+        "n_compliant": sum(row.scalars[f"compliant_{m}"] for m in MOTIONS),
     }
     out = {name: special[name] if name in special else row.scalars[name] for name in COLUMNS}
     return {name: None if isinstance(value, float) and math.isnan(value) else value for name, value in out.items()}
 
 
-def is_usable(row: Row) -> bool:
-    """Whether a row belongs to `train`, `val` or `test`."""
+def flaws(row: Row) -> list[str]:
+    """Why a row belongs to `flagged`; empty for a row of `train`, `val` or `test`."""
     s = row.scalars
-    finished = s["cycles_done"] == s["cycles_requested"] or s["converged"]
-    return bool(finished and s["evaluation_complete"] and s["discrete_solve_complete"] and s["gate_ok"])
+    out = []
+    if s["cycles_done"] != s["cycles_requested"] and not s["converged"]:
+        out.append(f"stopped by {s['stop_reason']} after {s['cycles_done']} of {s['cycles_requested']} cycles")
+    if not (s["evaluation_complete"] and s["discrete_solve_complete"]):
+        out.append("a response is incomplete")
+    if not s["gate_ok"]:
+        out.append(f"fails the print check ({', '.join(s['gate_failed_checks'])})")
+    return out
 
 
 def split_key(scalars: dict[str, Any]) -> tuple[str, str]:
@@ -132,10 +144,10 @@ def assign_splits(rows: Iterable[Row]) -> dict[str, list[Row]]:
     """Distribute the rows; see the module text. Rows are ordered by their sample id."""
     out: dict[str, list[Row]] = {name: [] for name in SPLITS}
     ordered = sorted(rows, key=lambda row: row.scalars["sample_id"])
-    keys = sorted({split_key(row.scalars) for row in ordered if is_usable(row)})
+    keys = sorted({split_key(row.scalars) for row in ordered if not flaws(row)})
     position = {key: k % 10 for k, key in enumerate(keys)}
     for row in ordered:
-        if not is_usable(row):
+        if flaws(row):
             out["flagged"].append(row)
         else:
             out[{_VAL_AT: "val", _TEST_AT: "test"}.get(position[split_key(row.scalars)], "train")].append(row)
@@ -163,21 +175,86 @@ def read_rows(folders: Sequence[Path]) -> list[Row]:
 
 
 # ---------------------------------------------------------------- the card
+def _table(head: Sequence[str], lines: Iterable[Sequence[object]]) -> str:
+    """A Markdown table. All columns but the first hold numbers."""
+    rows = [head, ["---", *["---:"] * (len(head) - 1)], *lines]
+    return "\n".join("| " + " | ".join(map(str, row)) + " |" for row in rows)
+
+
+def class_table(splits: Mapping[str, Sequence[dict[str, Any]]]) -> str:
+    """The number of rows of every class in every split, small sets first."""
+    counts = {name: Counter(row["compliant_class"] for row in members) for name, members in splits.items()}
+    total = sum(counts.values(), Counter())
+    sizes = {row["compliant_class"]: row["n_compliant"] for members in splits.values() for row in members}
+    order = sorted(total, key=lambda name: (sizes[name], [MOTIONS.index(m) for m in name.split("-")]))
+    return _table(
+        ["Class", *(f"`{name}`" for name in splits), "total"],
+        [
+            *([f"`{c}`", *(counts[name][c] for name in splits), total[c]] for c in order),
+            ["**all**", *(counts[name].total() for name in splits), total.total()],
+        ],
+    )
+
+
+def repeat_differences(rows: Iterable[dict[str, Any]]) -> list[tuple[dict[str, Any], float]]:
+    """For every request that was run more than once: one of its rows, and the largest difference of an alpha.
+
+    The difference of an alpha is the one between the largest and the smallest value of
+    the runs, relative to their mean.
+    """
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        groups.setdefault(row["request_id"], []).append(row)
+    out = []
+    for members in groups.values():
+        if len(members) > 1:
+            alphas = np.array([[row[f"alpha_{m}"] for m in MOTIONS] for row in members])
+            out.append((members[0], float(np.max(np.ptp(alphas, axis=0) / alphas.mean(axis=0)))))
+    return out
+
+
+def repeat_table(rows: Iterable[dict[str, Any]]) -> str:
+    """How far apart the alphas of repeated requests are."""
+    kinds: dict[str, list[float]] = {}
+    for row, value in repeat_differences(rows):
+        n = row["n_compliant"]
+        names = [f"{n} compliant motion{'s' if n > 1 else ''}"]
+        if row["initial_design"] == "solid" and row["compliant_tz"]:
+            names.append("solid start and compliant `tz`")
+        for name in (*names, "**all**"):
+            kinds.setdefault(name, []).append(value)
+    # In alphabetical order, but with the total at the end.
+    lines = [
+        [name, len(values), f"{100 * float(np.median(values)):.1f} %", f"{100 * max(values):.1f} %"]
+        for name, values in sorted(kinds.items(), key=lambda item: (item[0] == "**all**", item[0]))
+    ]
+    head = ["Requests with", "run more than once", "median of the largest difference of an alpha", "largest"]
+    return _table(head, lines) if lines else "No request was run more than once."
+
+
+def _export_effect(rows: Iterable[dict[str, Any]]) -> str:
+    """By how much flexure_to's density floor raises the alphas of compliant motions (median)."""
+    ratios = [row[f"alpha_export_{m}"] / row[f"alpha_{m}"] for row in rows for m in MOTIONS if row[f"compliant_{m}"]]
+    return f"{100 * (float(np.median(ratios)) - 1):.0f} %"
+
+
 def card(dataset: DatasetDict, repo_id: str, status: str) -> str:
     """The dataset card: the list of splits for `load_dataset`, then the text of `dataset_card.md`."""
-    every = [
-        row for split in dataset.values() for row in split.remove_columns(["optimal_design", "optimal_design_continuous"])
-    ]
+    splits = {
+        name: list(split.remove_columns(["optimal_design", "optimal_design_continuous"])) for name, split in dataset.items()
+    }
+    every = [row for members in splits.values() for row in members]
+    usable = [row for name, members in splits.items() if name != "flagged" for row in members]
 
     def values(name: str) -> str:
         return ", ".join(sorted({str(row[name]) for row in every}))
 
-    sizes = {name: len(split) for name, split in dataset.items()}
-    total = sum(sizes.values())
+    total = len(every)
     size_class = next(
         f"n<{limit}" if limit == "1K" else f"1K<n<{limit}" for n, limit in ((1000, "1K"), (10_000, "10K")) if total < n
     )
-    header = ["---", "pretty_name: Flexure 3D v0", "task_categories: [other]", f"size_categories: [{size_class}]"]
+    header = ["---", "license: cc-by-nc-sa-4.0", "pretty_name: Flexure 3D v0", "task_categories: [other]"]
+    header += [f"size_categories: [{size_class}]"]
     header += [
         "tags: [engineering, topology-optimization, inverse-design, engibench]",
         "configs:",
@@ -186,14 +263,14 @@ def card(dataset: DatasetDict, repo_id: str, status: str) -> str:
     header += ["  data_files:"]
     for name in dataset:
         header += [f"  - split: {name}", f"    path: data/{name}-*"]
-    classes = Counter(row["compliant_class"] for row in every)
     text = Path(__file__).with_name("dataset_card.md").read_text(encoding="utf-8")
     fields = {
         "STATUS": status,
         "REPO_ID": repo_id,
-        "SIZES": "\n".join(f"| `{name}` | {size} |" for name, size in sizes.items()),
-        "TOTAL": str(total),
-        "CLASSES": ", ".join(f"`{name}` {count}" for name, count in sorted(classes.items())),
+        "CLASSES": class_table(splits),
+        "N_CLASSES": str(len({row["compliant_class"] for row in every})),
+        "REPEATS": repeat_table(usable),
+        "EXPORT_EFFECT": _export_effect(usable),
         "CPU_HOURS": f"{sum(row['cpu_hours'] for row in every):.0f}",
         "CYCLES": values("cycles_requested"),
         "RANKS": values("ranks"),
@@ -267,9 +344,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (OSError, ValueError, KeyError) as error:
         print(f"build_hf_dataset: {error}", file=sys.stderr)
         return 2
-    groups = {name: len({split_key(row.scalars) for row in members}) for name, members in assign_splits(rows).items()}
-    for name, split in dataset.items():
-        print(f"{name:8s} {len(split):5d} rows, {groups[name]:4d} different sets of caps")
+    splits = assign_splits(rows)
+    for name, members in splits.items():
+        print(
+            f"{name:8s} {len(members):5d} rows, {len({split_key(row.scalars) for row in members}):4d} different sets of caps"
+        )
+    for row in splits.get("flagged", []):
+        s = row.scalars
+        finished = [r.scalars["sample_id"] for r in rows if r.scalars["request_id"] == s["request_id"] and not flaws(r)]
+        print(f"  flagged: {s['sample_id']}: {'; '.join(flaws(row))}; finished as: {', '.join(finished) or 'no other row'}")
     size = sum(path.stat().st_size for path in args.out.rglob("*") if path.is_file())
     print(f"written to {args.out}, {size / 1e6:.1f} MB; it loads as it was built")
     if args.push:

@@ -19,8 +19,9 @@ from tools.flexure3d.dataset.assemble_row import write_row
 from tools.flexure3d.dataset.build_hf_dataset import assign_splits
 from tools.flexure3d.dataset.build_hf_dataset import build
 from tools.flexure3d.dataset.build_hf_dataset import COLUMNS
-from tools.flexure3d.dataset.build_hf_dataset import is_usable
+from tools.flexure3d.dataset.build_hf_dataset import flaws
 from tools.flexure3d.dataset.build_hf_dataset import load_folder
+from tools.flexure3d.dataset.build_hf_dataset import repeat_differences
 from tools.flexure3d.dataset.sample_spec import class_name
 from tools.flexure3d.dataset.sample_spec import SampleSpec
 
@@ -64,13 +65,18 @@ def test_the_splits_are_balanced_and_keep_requests_together(make_row: MakeRow) -
 
 
 @pytest.mark.parametrize(
-    "flaw",
-    [{"cycles_done": 65}, {"evaluation_complete": False}, {"discrete_solve_complete": False}, {"gate_ok": False}],
+    ("flaw", "reason"),
+    [
+        ({"cycles_done": 65, "stop_reason": "failure"}, "stopped by failure after 65 of 80 cycles"),
+        ({"evaluation_complete": False}, "a response is incomplete"),
+        ({"discrete_solve_complete": False}, "a response is incomplete"),
+        ({"gate_ok": False, "gate_failed_checks": ["solid_fraction"]}, "fails the print check (solid_fraction)"),
+    ],
     ids=str,
 )
-def test_other_rows_are_kept_apart(flaw: dict[str, Any], make_row: MakeRow) -> None:
+def test_other_rows_are_kept_apart(flaw: dict[str, Any], reason: str, make_row: MakeRow) -> None:
     rows = [*many_rows(make_row), make_row("x", {"tx": 0.02}, **flaw)]
-    assert not is_usable(rows[-1])
+    assert flaws(rows[-1]) == [reason]
     splits = assign_splits(rows)
     assert [row.scalars["sample_id"] for row in splits["flagged"]] == ["x"]
     assert {name: len(members) for name, members in splits.items() if name != "flagged"} == {
@@ -80,6 +86,35 @@ def test_other_rows_are_kept_apart(flaw: dict[str, Any], make_row: MakeRow) -> N
     }
 
 
+def test_a_stopped_run_is_flagged_and_its_rerun_is_not(
+    make_row: MakeRow, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    caps = {"rx": 0.1, "rz": 0.06}
+    for batch, row in {
+        "block001": make_row("b1", caps, request_id="r", cycles_done=73, stop_reason="failure"),
+        "rerun": make_row("b1-rerun", caps, request_id="r"),
+        "other": make_row("c", caps, request_id="s", cycles_done=3, stop_reason="failure"),
+    }.items():
+        write_row(row, tmp_path / batch / row.scalars["sample_id"])
+    folders = [str(tmp_path / name) for name in ("block001", "rerun", "other")]
+    assert build_hf_dataset.main([*folders, "--out", str(tmp_path / "dataset"), "--status", "x"]) == 0
+    dataset = load_folder(tmp_path / "dataset")
+    assert (dataset["train"]["sample_id"], dataset["flagged"]["sample_id"]) == (["b1-rerun"], ["b1", "c"])
+    report = capsys.readouterr().out
+    assert "b1: stopped by failure after 73 of 80 cycles; finished as: b1-rerun\n" in report
+    assert "c: stopped by failure after 3 of 80 cycles; finished as: no other row\n" in report
+
+
+def test_the_repeat_noise_is_the_alpha_that_differs_most(make_row: MakeRow) -> None:
+    def run(name: str, request: str, scale: float) -> dict[str, Any]:
+        alphas = {f"alpha_discrete_{m}": 0.5 for m in MOTIONS} | {"alpha_discrete_ry": 0.5 * scale}
+        return build_hf_dataset.record(make_row(name, {"tx": 0.1}, request_id=request, **alphas))
+
+    rows = [run("a", "1", 0.99), run("b", "1", 1.01), run("c", "1", 1.0), run("d", "2", 1.3)]
+    ((row, difference),) = repeat_differences(rows)
+    assert (row["sample_id"], difference) == ("a", pytest.approx(0.02))
+
+
 def test_the_conditions_are_the_discrete_response(make_row: MakeRow) -> None:
     row = make_row("x", {"tx": 0.1}, alpha_discrete_rz=math.nan)
     (record,) = build([row])["train"]
@@ -87,6 +122,7 @@ def test_the_conditions_are_the_discrete_response(make_row: MakeRow) -> None:
     assert record["alpha_tx"] == row.scalars["alpha_discrete_tx"] != row.scalars["alpha_continuous_tx"]
     assert record["alpha_continuous_tx"] == row.scalars["alpha_continuous_tx"]
     assert (record["alpha_rz"], record["cap_ty"], record["block"], record["seed"]) == (None, None, None, None)
+    assert record["n_compliant"] == 1
     np.testing.assert_array_equal(record["optimal_design"], row.arrays["design_discrete"])
     np.testing.assert_array_equal(
         np.asarray(record["optimal_design_continuous"], dtype=np.float32), row.arrays["design_continuous"]
@@ -106,6 +142,10 @@ def test_the_written_folder_loads_and_has_a_card(make_row: MakeRow, tmp_path: Pa
     assert sum(len(dataset[name]) for name in ("train", "val", "test")) == 25  # noqa: PLR2004
     card = (out / "README.md").read_text(encoding="utf-8")
     assert "**Status: Test data.**" in card
+    assert "\nlicense: cc-by-nc-sa-4.0\n" in card
+    sizes = [len(dataset[name]) for name in ("train", "val", "test")]
+    assert f"| **all** | {' | '.join(map(str, sizes))} | 25 |" in card
+    assert "| `tz-rz` | 8 | 1 | 1 | 10 |" in card
     explained = {
         name for text in re.findall(r"^\| (`.*?) \| ", card, flags=re.MULTILINE) for name in re.findall(r"`([^`]+)`", text)
     }
