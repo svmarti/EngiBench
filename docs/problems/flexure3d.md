@@ -236,11 +236,16 @@ augment the training data, and keep all images of a design in the same split.
 ### How exact are the labels?
 
 Simulating a stored design again gives the stored response up to the tolerance of the solver. We did this for
-23 designs, one by one or in a batch, and most of them with 4 and with 16 ranks. The relative difference of an alpha was below
-1e-5 for all designs but one, and 2.5e-5 for that one. Repeating an *optimisation* gives a slightly different
-design, because rounding errors grow from cycle to cycle. They grow most where a run starts symmetric and
-loses its symmetry on the way. This is noise of the optimiser and not of the labels: every label belongs to
-the design in its own row.
+23 designs, one by one or in a batch, and most of them with 4 and with 16 ranks. The relative difference of an
+alpha was below 1e-5 for all designs but one, and 2.5e-5 for that one.
+
+The linear solver stops at a relative tolerance of 1e-6 for designs of 0 and 1, and of 1e-8 for continuous ones.
+**As a rule, two alphas of the same design count as equal if they differ by less than 100 times this tolerance:**
+1e-4 for a design of 0 and 1, and 1e-6 for a continuous one.
+
+Repeating an *optimisation* gives a slightly different design, because rounding errors grow from cycle to cycle.
+They grow most where a run starts symmetric and loses its symmetry on the way. This is noise of the optimiser and
+not of the labels: every label belongs to the design in its own row.
 
 Different designs can have the same response. Judge a generated design by its simulated response, not by its
 distance to a design of the dataset.

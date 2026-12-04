@@ -37,6 +37,7 @@ from engibench.problems.flexure3d.model import source
 from engibench.problems.flexure3d.model.request import MIN_DENSITY
 from engibench.problems.flexure3d.model.runner import FlexureRunner
 from engibench.problems.flexure3d.model.settings import MOTIONS
+from engibench.problems.flexure3d.model.settings import simulation_settings
 from engibench.problems.flexure3d.v0 import CONTAINER_IMAGE
 from engibench.problems.flexure3d.v0 import DATASET_ID
 
@@ -47,10 +48,11 @@ if TYPE_CHECKING:
 
     from engibench.problems.flexure3d.v0 import Flexure3DSimulationResult
 
-STORED = 1e-4
-"""Largest relative difference of an alpha from the stored one. About 1e-5 is expected."""
-SAME = 1e-6
-"""Largest relative difference of an alpha between a batch and single calls."""
+SAME = 100.0
+"""Two alphas count as the same if they differ by less than this many tolerances of the linear solver.
+
+Two solves of the same design scatter by about the tolerance, also without any change in between.
+"""
 BATCH_SIZE = 20
 REQUEST = "rx-c10"
 """The row whose optimisation is repeated. It repeated exactly in the pilot."""
@@ -145,14 +147,33 @@ def difference(alpha: dict[str, float], expected: dict[str, float]) -> float:
     return max(abs(alpha[m] / expected[m] - 1.0) for m in MOTIONS)
 
 
+def limit_of(design: npt.NDArray[Any]) -> float:
+    """Up to which relative difference two alphas of this design count as the same.
+
+    The solver's tolerance comes from the settings of `simulate`. It is 1e-6 for designs of 0 and 1
+    and 1e-8 for all others.
+    """
+    settings = simulation_settings(len(design), binary=bool(np.isin(design, (0.0, 1.0)).all()))
+    config, _ = source.host_module("params").resolve_mapping(settings)
+    return SAME * float(config.linear_rtol)
+
+
+def same(alpha: dict[str, float], expected: dict[str, float], design: npt.NDArray[Any], what: str) -> float:
+    """The largest relative difference of an alpha. Raises if the alphas do not count as the same."""
+    found, limit = difference(alpha, expected), limit_of(design)
+    require(found <= limit, f"{what}: an alpha differs by {found:.1e}, more than {limit:.0e}")
+    return found
+
+
 def largest_difference(
-    results: Sequence[Flexure3DSimulationResult], expected: Sequence[dict[str, float]], limit: float
+    results: Sequence[Flexure3DSimulationResult],
+    expected: Sequence[dict[str, float]],
+    designs: Sequence[npt.NDArray[np.float32]],
 ) -> float:
-    """Compare results with expected alphas. Raises if one is incomplete or differs too much."""
+    """Compare results with expected alphas. Raises if one is incomplete or not the same."""
     require_solved(results)
-    largest = max(difference(result.alpha, alpha) for result, alpha in zip(results, expected, strict=True))
-    require(largest <= limit, f"an alpha differs by {largest:.1e}, more than {limit:g}")
-    return largest
+    cases = zip(results, expected, designs, strict=True)
+    return max(same(result.alpha, alpha, design, f"design {k}") for k, (result, alpha, design) in enumerate(cases))
 
 
 def read_row(folder: Path) -> tuple[dict[str, Any], npt.NDArray[np.float32]]:
@@ -205,7 +226,7 @@ def smoke(checks: Checks) -> None:
     def singles(out: dict[str, Any]) -> str:
         results = [problem.simulate_verbose(design, few) for design in designs]
         out["results"] = [record(r) for r in results]
-        return f"largest difference of an alpha from the batch {largest_difference(results, [r.alpha for r in solved], SAME):.1e}"
+        return f"largest difference of an alpha from the batch {largest_difference(results, [r.alpha for r in solved], designs):.1e}"
 
     def limit(out: dict[str, Any]) -> str:
         many: dict[str, Any] = {"n": 16, "ranks": checks.ranks}
@@ -230,8 +251,8 @@ def smoke(checks: Checks) -> None:
         out["objective"] = [float(step.obj_values[0]) for step in history]
         require(design.shape == (10, 10, 10) and np.isin(design, (0.0, 1.0)).all(), "the design is not a 0/1 field")
         require([step.step for step in history] == [1, 2, 3, 4, 5], f"steps {[step.step for step in history]}")
-        # The first cycle has the solid cube.
-        require(difference(history[0].alpha, dict.fromkeys(MOTIONS, 1.0)) < STORED, f"first cycle {history[0].alpha}")
+        # The first cycle has the solid cube, solved with the settings for densities.
+        same(history[0].alpha, dict.fromkeys(MOTIONS, 1.0), floor, "the first cycle against the solid cube")
         return f"5 steps, objective {out['objective'][0]:.3f} to {out['objective'][-1]:.3f}"
 
     def warm_start(out: dict[str, Any]) -> str:
@@ -239,8 +260,7 @@ def smoke(checks: Checks) -> None:
         out["alpha"] = [step.alpha for step in result.history]
         require(result.finished, result.failure)
         # With this mesh the filter reaches no other element, so the first cycle has the given design.
-        largest = difference(result.history[0].alpha, solved[2].alpha)
-        require(largest <= STORED, f"the first cycle does not have the given design: an alpha differs by {largest:.1e}")
+        largest = same(result.history[0].alpha, solved[2].alpha, floor, "the first cycle against the given design")
         return f"the first cycle has the response of the given design, to {largest:.1e}"
 
     checks.run("batch", "n = 10, 4 designs in one container", batch)
@@ -325,7 +345,7 @@ def full(checks: Checks, store: Path, tests: Path) -> None:
                 results.append(problem.simulate_verbose(design, config))
                 seconds.append(time.monotonic() - start)
             out["results"], out["seconds_per_call"] = [record(r) for r in results], seconds
-            largest = largest_difference(results, [alphas(scalars) for scalars, _ in rows], STORED)
+            largest = largest_difference(results, [alphas(scalars) for scalars, _ in rows], [design for _, design in rows])
             return f"largest difference {largest:.1e}; calls took {', '.join(f'{s:.0f}' for s in seconds)} s"
 
         return check
@@ -340,10 +360,11 @@ def full(checks: Checks, store: Path, tests: Path) -> None:
             out["samples"] = [folder.name for folder in folders]
             targets = [{f"alpha_{m}": a for m, a in alphas(scalars).items()} for scalars, _ in rows]
             start = time.monotonic()
-            batches[ranks] = problem.simulate_batch([design for _, design in rows], {"ranks": ranks}, targets)
+            designs = [design for _, design in rows]
+            batches[ranks] = problem.simulate_batch(designs, {"ranks": ranks}, targets)
             seconds = time.monotonic() - start
             out["results"] = [record(r) for r in batches[ranks]]
-            largest = largest_difference(batches[ranks], [alphas(scalars) for scalars, _ in rows], STORED)
+            largest = largest_difference(batches[ranks], [alphas(scalars) for scalars, _ in rows], designs)
             rewritten = max(r.repaired_fraction + r.thresholded_fraction for r in batches[ranks])
             require(rewritten == 0.0, f"a stored design was changed in {rewritten:.1%} of its cells")
             return f"largest difference {largest:.1e}; {seconds:.0f} s, {seconds / len(rows):.1f} s per design"
@@ -354,7 +375,9 @@ def full(checks: Checks, store: Path, tests: Path) -> None:
         chosen = (0, BATCH_SIZE // 2, BATCH_SIZE - 1)
         results = [problem.simulate_verbose(rows[k][1], many) for k in chosen]
         out["samples"], out["results"] = [folders[k].name for k in chosen], [record(r) for r in results]
-        largest = largest_difference(results, [batches[checks.ranks][k].alpha for k in chosen], SAME)
+        largest = largest_difference(
+            results, [batches[checks.ranks][k].alpha for k in chosen], [rows[k][1] for k in chosen]
+        )
         return f"largest difference from the batch {largest:.1e}"
 
     checks.run("1", "three stored designs", stored(("rx-c10", "tz-c05-rep2", "tx-ty-tz-c10"), many))
