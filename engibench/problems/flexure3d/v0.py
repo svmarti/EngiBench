@@ -284,8 +284,9 @@ class Flexure3D(Problem[npt.NDArray]):
     ) -> list[Flexure3DSimulationResult]:
         """Solve many designs in one container.
 
-        The results are the same as with :meth:`simulate_verbose`, without the start of the
-        container for every design. A design that cannot be solved has no effect on the others.
+        The results are the ones of :meth:`simulate_verbose`, up to the tolerance of the solver,
+        without the start of the container for every design. A design that cannot be solved has no
+        effect on the others.
 
         Args:
             designs: The densities, each an array of shape `(n, n, n)` with values from 0 to 1.

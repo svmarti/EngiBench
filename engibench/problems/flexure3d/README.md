@@ -42,8 +42,11 @@ that does not start.
 
 ## Time and files
 
-- Solving one design with `n` = 32 takes 12 to 18 s with the default of 4 ranks and 6 to 8 s
-  with 16 (AMD EPYC 7763). The start of the container and of Firedrake comes on top.
+- With `n` = 32, a design in a batch of 20 took 16 s with the default of 4 ranks and 9 s with 16,
+  everything included (AMD EPYC 7763). A single call took 25 s with 16 ranks, most of it for the
+  start of the container and of Firedrake.
+- All processes together need about 4 GB with 4 ranks and 9 GB with 16. It does not grow with the
+  number of designs in a batch.
 - The first call also solves the solid cube, to check the reference energies (below), and compiles
   Firedrake's kernels, which takes about half a minute. The kernels are kept in a temporary folder
   as long as the `Flexure3D` object lives, so use one object for all calls. Another

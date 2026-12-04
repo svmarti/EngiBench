@@ -117,9 +117,16 @@ print(result.objective_values, result.alpha, result.printable)
 **Ranks.** The solver uses 4 MPI processes by default; `ranks` changes that. The response does not
 depend on it beyond the tolerance of the solver. The dataset was made with 16.
 
-**Time.** Solving one design with `n = 32` takes 12 to 18 s with 4 ranks and 6 to 8 s with 16
-(AMD EPYC 7763). The start of the container and of Firedrake comes on top, and the first call also
-compiles for about half a minute.
+**Time and memory.** Measured with `n = 32` on an AMD EPYC 7763:
+
+| | 4 ranks | 16 ranks |
+| --- | ---: | ---: |
+| One design in a batch of 20, everything included | 16 s | 9 s |
+| A single call after the first one | not measured | 25 s |
+| Memory of all processes, at most | 4 GB | 9 GB |
+
+The first call takes about a minute, because it compiles. A design with thin parts can take several times
+as long as the others.
 
 **Many designs.** `simulate_batch()` starts the container once for a whole list. Every design can have
 its own target:
@@ -228,8 +235,9 @@ augment the training data, and keep all images of a design in the same split.
 
 ### How exact are the labels?
 
-Simulating a stored design again gives the stored response up to the tolerance of the solver: the largest
-difference of an alpha in our check was 1e-5. Repeating an *optimisation* gives a slightly different
+Simulating a stored design again gives the stored response up to the tolerance of the solver. We did this for
+23 designs, one by one or in a batch, and most of them with 4 and with 16 ranks. The relative difference of an alpha was below
+1e-5 for all designs but one, and 2.5e-5 for that one. Repeating an *optimisation* gives a slightly different
 design, because rounding errors grow from cycle to cycle. They grow most where a run starts symmetric and
 loses its symmetry on the way. This is noise of the optimiser and not of the labels: every label belongs to
 the design in its own row.
