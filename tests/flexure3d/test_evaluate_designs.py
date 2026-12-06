@@ -54,14 +54,50 @@ class Problem:
         return results
 
 
-@pytest.mark.parametrize(("cpus", "groups"), [(range(16), 4), (range(3, 13), 4), (range(3), 4)])
-def test_the_containers_do_not_share_cores(script: Any, cpus: range, groups: int) -> None:
-    divided = script.core_groups(list(cpus), groups)
-    assert len(divided) == groups
+def one_thread(cpu: int) -> str:
+    return str(cpu)
+
+
+def two_threads(cpu: int) -> str:
+    """Cores of two threads, numbered 0-1, 2-3, ..."""
+    return f"{cpu - cpu % 2}-{cpu - cpu % 2 + 1}"
+
+
+FIRST_SINGLE = 8
+
+
+def mixed(cpu: int) -> str:
+    """Cores of two threads below FIRST_SINGLE, then of one: a machine whose own CPUs are not all those given."""
+    return two_threads(cpu) if cpu < FIRST_SINGLE else one_thread(cpu)
+
+
+@pytest.mark.parametrize(
+    ("cpus", "siblings", "expected"),
+    [
+        (range(16), one_thread, [{0, 1, 2, 3}, {4, 5, 6, 7}, {8, 9, 10, 11}, {12, 13, 14, 15}]),
+        (range(16), two_threads, [{0, 1, 2, 3}, {4, 5, 6, 7}, {8, 9, 10, 11}, {12, 13, 14, 15}]),
+        # A core with one given thread is used last.
+        (range(3, 13), two_threads, [{4, 5}, {6, 7}, {8, 9}, {10, 11}]),
+        (range(16), mixed, [{0, 2, 4}, {6, 8, 9}, {10, 11, 12}, {13, 14, 15}]),
+        (range(3), one_thread, [set(), set(), set(), set()]),
+    ],
+)
+def test_the_containers_do_not_share_cores(script: Any, cpus: range, siblings: Any, expected: list[set[int]]) -> None:
+    divided = script.core_groups(list(cpus), 4, siblings)
+    assert divided == expected
+    used = [cpu for group in divided for cpu in group]
+    assert len(used) == len(set(used))
+    cores = [{siblings(cpu) for cpu in group} for group in divided]
+    assert all(not a & b for k, a in enumerate(cores) for b in cores[k + 1 :])
+
+
+def test_the_cores_of_this_machine(script: Any) -> None:
+    """The same with the cores that this machine reports, whatever they are."""
+    divided = script.core_groups(list(range(16)), 4)
     assert len({len(group) for group in divided}) == 1
     used = [cpu for group in divided for cpu in group]
     assert len(used) == len(set(used))
-    assert set(used) <= set(cpus)
+    assert set(used) <= set(range(16))
 
 
 def test_results_and_summary(script: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

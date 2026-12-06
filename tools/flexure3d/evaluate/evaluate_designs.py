@@ -46,7 +46,7 @@ from engibench.problems.flexure3d.model.settings import MOTIONS
 from engibench.problems.flexure3d.v0 import CONTAINER_IMAGE
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     import numpy.typing as npt
 
@@ -63,17 +63,31 @@ _problem: Flexure3D | None = None
 """The problem object of a worker process. It keeps the compiled kernels from call to call."""
 
 
-def core_groups(cpus: Sequence[int], groups: int) -> list[set[int]]:
-    """Divide CPUs into groups of whole cores of the same size; with one empty set per group if that is not possible."""
+def thread_siblings(cpu: int) -> str:
+    """The CPUs of the core that `cpu` belongs to, as Linux lists them; the CPU itself where Linux does not say."""
+    path = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list")
+    return path.read_text(encoding="ascii").strip() if path.is_file() else str(cpu)
+
+
+def core_groups(cpus: Sequence[int], groups: int, siblings: Callable[[int], str] = thread_siblings) -> list[set[int]]:
+    """Divide CPUs into groups that share no core and hold the same number of CPUs.
+
+    Every group gets the same number of cores, the cores with the most given CPUs first. If the cores
+    of the groups hold different numbers of CPUs (part of a core given, or cores with different numbers
+    of threads), every group keeps as many as the smallest, the first thread of each core first. One
+    empty set per group if there are fewer cores than groups.
+    """
     cores: dict[str, list[int]] = {}
     for cpu in sorted(cpus):
-        path = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list")
-        cores.setdefault(path.read_text(encoding="ascii").strip() if path.is_file() else str(cpu), []).append(cpu)
+        cores.setdefault(siblings(cpu), []).append(cpu)
     size = len(cores) // groups
     if size == 0:
         return [set() for _ in range(groups)]
-    members = list(cores.values())
-    return [{cpu for core in members[k * size : (k + 1) * size] for cpu in core} for k in range(groups)]
+    members = sorted(cores.values(), key=len, reverse=True)
+    divided = [members[k * size : (k + 1) * size] for k in range(groups)]
+    threads = [[core[t] for t in range(len(group[0])) for core in group if t < len(core)] for group in divided]
+    keep = min(len(group) for group in threads)
+    return [set(group[:keep]) for group in threads]
 
 
 def start_worker(out: str, queue: Any, ranks: int) -> None:
