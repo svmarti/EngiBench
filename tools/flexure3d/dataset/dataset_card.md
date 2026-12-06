@@ -76,7 +76,9 @@ Eight images were solved as a check: every alpha agreed with the prediction with
 
 - **Simulating a stored design again** gives the stored alphas, up to the tolerance of the solver.
 - **Different designs can have the same response.** Judge a generated design by simulating it, not by comparing its cells with a design of the dataset.
-- **Asking the optimiser for the same design again** gives a slightly different one. Two runs of the same request differ by rounding errors, which grow from cycle to cycle. They grow most where a run starts symmetric and loses its symmetry on the way, because they then decide the direction. That happens mostly with a solid start and a compliant `tz`. This is the noise of the optimiser and not of the labels: every label belongs to the design in its own row.
+- **Asking the optimiser for the same design again** gives a slightly different one. Two runs of the same request differ by rounding errors, which grow from cycle to cycle, most of all in the second half, when the design is sharpened towards 0 and 1. In most requests the alphas of two runs then differ by about 1 %.
+- **Thin parts make the difference much larger.** Where a few cells decide whether a connection survives the thresholding, the discrete designs of two runs can differ by tens of percent in an alpha, while their continuous designs differ by a few percent. The column `alpha_max_rel_diff` marks these designs. In {{THIN_SHARE}} of all designs, thresholding changes an alpha by more than 20 %.
+- **This is the noise of the optimiser, not of the labels.** Every label belongs to the design in its own row. But a model cannot be expected to hit the target of such a design more closely than the optimiser repeats it.
 
 Some requests were run more than once to measure this. For each of them, the table takes the alpha that differs most between the finished runs:
 

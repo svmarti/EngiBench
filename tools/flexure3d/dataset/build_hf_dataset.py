@@ -213,14 +213,26 @@ def repeat_differences(rows: Iterable[dict[str, Any]]) -> list[tuple[dict[str, A
     return out
 
 
+THIN = 0.2
+"""A design whose alphas change by more than this when it is thresholded has thin parts."""
+
+
 def repeat_table(rows: Iterable[dict[str, Any]]) -> str:
     """How far apart the alphas of repeated requests are."""
+    rows = list(rows)
+    thresholding: dict[str, float] = {}
+    for row in rows:
+        thresholding[row["request_id"]] = max(thresholding.get(row["request_id"], 0.0), row["alpha_max_rel_diff"])
     kinds: dict[str, list[float]] = {}
     for row, value in repeat_differences(rows):
         n = row["n_compliant"]
         names = [f"{n} compliant motion{'s' if n > 1 else ''}"]
         if row["initial_design"] == "solid" and row["compliant_tz"]:
             names.append("solid start and compliant `tz`")
+        if thresholding[row["request_id"]] > THIN:
+            names.append(f"thresholding changes an alpha by more than {100 * THIN:.0f} % in a run")
+        else:
+            names.append(f"thresholding changes no alpha by more than {100 * THIN:.0f} %")
         for name in (*names, "**all**"):
             kinds.setdefault(name, []).append(value)
     # In alphabetical order, but with the total at the end.
@@ -230,6 +242,11 @@ def repeat_table(rows: Iterable[dict[str, Any]]) -> str:
     ]
     head = ["Requests with", "run more than once", "median of the largest difference of an alpha", "largest"]
     return _table(head, lines) if lines else "No request was run more than once."
+
+
+def _thin_share(rows: Sequence[dict[str, Any]]) -> str:
+    """The share of designs whose alphas change by more than `THIN` when they are thresholded."""
+    return f"{100 * float(np.mean([row['alpha_max_rel_diff'] > THIN for row in rows])):.0f} %"
 
 
 def _export_effect(rows: Iterable[dict[str, Any]]) -> str:
@@ -271,6 +288,7 @@ def card(dataset: DatasetDict, repo_id: str, status: str) -> str:
         "N_CLASSES": str(len({row["compliant_class"] for row in every})),
         "REPEATS": repeat_table(usable),
         "EXPORT_EFFECT": _export_effect(usable),
+        "THIN_SHARE": _thin_share(usable),
         "CPU_HOURS": f"{sum(row['cpu_hours'] for row in every):.0f}",
         "CYCLES": values("cycles_requested"),
         "RANKS": values("ranks"),

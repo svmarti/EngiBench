@@ -113,6 +113,10 @@ def test_the_repeat_noise_is_the_alpha_that_differs_most(make_row: MakeRow) -> N
     rows = [run("a", "1", 0.99), run("b", "1", 1.01), run("c", "1", 1.0), run("d", "2", 1.3)]
     ((row, difference),) = repeat_differences(rows)
     assert (row["sample_id"], difference) == ("a", pytest.approx(0.02))
+    rows[1]["alpha_max_rel_diff"] = 0.3
+    table = build_hf_dataset.repeat_table(rows)
+    assert "| thresholding changes an alpha by more than 20 % in a run | 1 | 2.0 % | 2.0 % |" in table
+    assert "thresholding changes no alpha" not in table
 
 
 def test_the_conditions_are_the_discrete_response(make_row: MakeRow) -> None:
