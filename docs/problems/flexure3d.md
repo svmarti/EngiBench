@@ -244,8 +244,10 @@ The linear solver stops at a relative tolerance of 1e-6 for designs of 0 and 1, 
 1e-4 for a design of 0 and 1, and 1e-6 for a continuous one.
 
 Repeating an *optimisation* gives a slightly different design, because rounding errors grow from cycle to cycle.
-They grow most where a run starts symmetric and loses its symmetry on the way. This is noise of the optimiser and
-not of the labels: every label belongs to the design in its own row.
+In most requests the alphas of two runs differ by about 1 %. Thin parts make it much more: where a few cells decide
+whether a connection survives the thresholding, two runs can differ by tens of percent in an alpha. The column
+`alpha_max_rel_diff` marks these designs; the dataset card has the numbers. This is noise of the optimiser and not
+of the labels: every label belongs to the design in its own row.
 
 Different designs can have the same response. Judge a generated design by its simulated response, not by its
 distance to a design of the dataset.
