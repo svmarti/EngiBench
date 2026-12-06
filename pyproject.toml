@@ -285,6 +285,7 @@ module = [
     "autograd.*",
     "firedrake.*",
     "flexure_to.*",
+    "huggingface_hub",
     "ceviche",
     "ceviche.*",
     "sqlitedict",
