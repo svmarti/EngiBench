@@ -2,7 +2,7 @@
 
 Three-dimensional flexures (compliant mechanisms in one piece) from topology optimisation, each with its simulated stiffness in six motions. The dataset belongs to the problem `Flexure3D` of [EngiBench](https://github.com/IDEALLab/EngiBench). It is meant for inverse design: given six stiffnesses, find a design that has them.
 
-**Status: {{STATUS}}** Until the dataset is final, rows can move between the splits when a new version is published.
+**Status: {{STATUS}}** When rows are added, rows can move between the splits, so name the revision of the Hub you used when you report results.
 
 **Licence:** [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/), as for all EngiBench datasets. You may use and change the data for non-commercial purposes if you name the source and share your version under the same licence.
 
