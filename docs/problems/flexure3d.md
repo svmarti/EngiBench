@@ -205,18 +205,18 @@ Number of rows:
 
 | Compliant motions | `train` | `val` | `test` | `flagged` | total |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 1 | 31 | 4 | 3 | 2 | 40 |
-| 2 | 55 | 6 | 9 | 2 | 72 |
-| 3 | 77 | 9 | 6 | 2 | 94 |
-| 4 | 19 | 2 | 7 | 1 | 29 |
-| 5 | 8 | 2 | 0 | 0 | 10 |
-| **all** | 190 | 23 | 25 | 7 | 245 |
+| 1 | 55 | 7 | 9 | 2 | 73 |
+| 2 | 178 | 23 | 22 | 2 | 225 |
+| 3 | 318 | 40 | 42 | 2 | 402 |
+| 4 | 207 | 26 | 28 | 1 | 262 |
+| 5 | 65 | 7 | 7 | 1 | 80 |
+| **all** | 823 | 103 | 108 | 8 | 1042 |
 
 - The rows cover 38 of the 38 classes of compliant motions.
-- The alphas lie between 0.006 and 0.975.
-- The optimisations took 8.1 CPU-hours each, 1983 in total.
-- Thresholding changes the alphas of a design. The largest of the six changes is 6 % in the median and at most 73 %.
-- Requests that were run more than once: 17. The largest difference of an alpha between their runs is 1.3 % in the median and at most 21.0 %.
+- The alphas lie between 0.002 and 0.975.
+- The optimisations took 8.3 CPU-hours each, 8601 in total.
+- Thresholding changes the alphas of a design. The largest of the six changes is 6 % in the median and at most 95 %.
+- Requests that were run more than once: 73. The largest difference of an alpha between their runs is 1.2 % in the median and at most 65.7 %.
 
 <!-- Numbers of the dataset: end -->
 
