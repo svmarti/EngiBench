@@ -48,7 +48,7 @@ TargetAlpha = Annotated[
     bounded(upper=1.0).category(THEORY),
     bounded(lower=0.01, upper=0.98).warning().category(IMPL),
 ]
-"""A target for one motion. The dataset covers about 0.01 to 0.98."""
+"""A target for one motion. The dataset covers about 0.01 to 0.98; below 0.02 it has few designs."""
 
 
 @constraint(categories=IMPL)
