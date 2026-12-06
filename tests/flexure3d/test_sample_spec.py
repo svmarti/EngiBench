@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from typing import Any
@@ -241,11 +242,31 @@ def test_a_changed_request_under_the_same_id_is_refused(tmp_path: Path) -> None:
     assert load_spec(folder / "spec.json") == spec
 
 
+def working_bash() -> str | None:
+    """The `bash` on the path, if it runs commands.
+
+    On a Windows runner of GitHub, `bash` can be the launcher of WSL without a Linux system.
+    """
+    bash = shutil.which("bash")
+    if bash is None:
+        return None
+    try:
+        done = subprocess.run(
+            [bash, "-c", "echo ok"], capture_output=True, text=True, errors="replace", timeout=60, check=False
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return bash if done.stdout.strip() == "ok" else None
+
+
 def test_commands_need_only_the_standard_library(tmp_path: Path) -> None:
     """The submit script runs a copy of this module with the bare Python of a login node."""
+    bash = working_bash()
+    if bash is None:
+        pytest.skip("needs a bash that runs commands, as on the login nodes of Euler")
     stage = subprocess.run(
         [
-            "bash",
+            bash,
             "-c",
             'source "$1/euler/common.sh" && fx_stage_code "$2"',
             "-",
