@@ -60,11 +60,13 @@ def request_of_row(row: Mapping[str, Any]) -> dict[str, Any]:
     """The fields of `Flexure3D.Config` that ask for the design of a dataset row again.
 
     The caps of the request are the targets of its compliant motions. The other targets are the
-    alphas that the design has: the optimiser does not use them, but its objective does.
+    alphas that the design has: the optimiser does not use them, but its objective does. Where
+    the 0/1 design has no complete response (one flagged row), they are the alphas of the
+    continuous design.
     """
     compliant = tuple(m for m in MOTIONS if row[f"compliant_{m}"])
     return {
-        **{f"alpha_{m}": float(row[f"cap_{m}" if m in compliant else f"alpha_{m}"]) for m in MOTIONS},
+        **{f"alpha_{m}": float(row[f"cap_{m}"]) if m in compliant else _alpha_of_design(row, m) for m in MOTIONS},
         "n": len(row["optimal_design"]),
         "compliant": compliant,
         "n_cycles": int(row["cycles_requested"]),
@@ -72,3 +74,12 @@ def request_of_row(row: Mapping[str, Any]) -> dict[str, Any]:
         "seed": int(row["seed"] or 0),
         "ranks": int(row["ranks"]),
     }
+
+
+def _alpha_of_design(row: Mapping[str, Any], motion: str) -> float:
+    """The alpha of the 0/1 design of a row, or of its continuous design where the first is missing."""
+    for column in (f"alpha_{motion}", f"alpha_continuous_{motion}"):
+        value = row.get(column)
+        if value is not None and np.isfinite(value):
+            return float(value)
+    raise ValueError(f"row {row.get('sample_id', '?')} has no alpha for {motion}")
