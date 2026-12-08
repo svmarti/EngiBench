@@ -199,7 +199,7 @@ and y are one class; there are 38. The caps are spread evenly on a logarithmic s
 | `train`, `val`, `test` | Finished optimisations with complete responses, whose design passes the print check, 80 / 10 / 10. Rows with the same compliant motions and caps are always in the same split. |
 | `flagged` | All other rows: optimisations that stopped early, and designs that cannot be printed. They are valid pairs of a design and its response, but leave them out of training and evaluation. |
 
-<!-- Numbers of the dataset, written by tools/flexure3d/after_upload.py: begin -->
+<!-- Numbers of the dataset, written by after_upload of the dataset tools (tag flexure3d-dataset-v0): begin -->
 
 Number of rows:
 

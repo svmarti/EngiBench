@@ -38,7 +38,7 @@ if TYPE_CHECKING:
 REPOSITORY = Path(__file__).resolve().parents[2]
 PAGE = REPOSITORY / "docs" / "problems" / "flexure3d.md"
 REFERENCE = REPOSITORY / "tests" / "reference" / "simulate" / "problems.flexure3d.v0.Flexure3D.json"
-BEGIN = "<!-- Numbers of the dataset, written by tools/flexure3d/after_upload.py: begin -->"
+BEGIN = "<!-- Numbers of the dataset, written by after_upload of the dataset tools (tag flexure3d-dataset-v0): begin -->"
 END = "<!-- Numbers of the dataset: end -->"
 
 
