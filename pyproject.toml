@@ -77,6 +77,9 @@ engibench = [
     "**/*.json",
     "**/templates/*",
     "**/data/*",
+    # The copy of flexure_to with its licences
+    "problems/flexure3d/vendor/*",
+    "problems/flexure3d/vendor/flexure_to/*",
 ]
 
 ######################## Linters and Test tools #########################
@@ -110,7 +113,8 @@ exclude = [
     "node_modules",
     "site-packages",
     "venv",
-    "docs"
+    "docs",
+    "engibench/problems/flexure3d/vendor",
 ]
 
 # Same as Black.
@@ -234,7 +238,7 @@ addopts = "-m 'not slow'"
 
 [tool.pyright]
 include = ["engibench/**"]
-exclude = ["**/node_modules", "**/__pycache__", "**/study*", "**/pyopt_history.py"]
+exclude = ["**/node_modules", "**/__pycache__", "**/study*", "**/pyopt_history.py", "engibench/problems/flexure3d/vendor"]
 strict = []
 
 typeCheckingMode = "basic"
@@ -257,6 +261,7 @@ exclude = [
   "^build/",
   "^engibench_studies/problems/airfoil/study_[^/]*/",
   "^engibench/problems/airfoil/pyopt_history.py",
+  "^engibench/problems/flexure3d/vendor/",
   "^docs/",
 ]
 [[tool.mypy.overrides]]
