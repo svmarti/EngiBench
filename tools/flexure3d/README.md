@@ -23,7 +23,7 @@ change its `test` split under existing results.
 | Your own fork of EngiBench | The scripts travel by git, and `check_env.sh` requires a branch named `feat/flexure3d` whose `origin` is not `IDEALLab/EngiBench` |
 | Compute | 8.3 CPU-hours per design on average (median 7.9; 16 cores, about 30 minutes). A block of 100 designs takes about 3 hours with 20 jobs at once; blocks 3 to 10 (800 jobs) took 6,813 CPU-hours and 25.9 hours from the submission to the last end |
 | A machine for building | Python 3.10 or later with this repository installed: `pip install -e ".[flexure3d]"` (with `datasets` and `huggingface_hub`). It needs no container and no Firedrake |
-| The rows of version 0 | Only if the new dataset is to contain them (see "Build the dataset"). They are not public |
+| The rows of version 0 | Only if the new dataset is to contain them: the dataset repository [`svmarti/flexure_3d_v0_rows`](https://huggingface.co/datasets/svmarti/flexure_3d_v0_rows) (step 6) |
 
 ## Layout
 
@@ -35,6 +35,7 @@ change its `test` split under existing results.
 | `dataset/verify_rows.py` | Checks collected rows against the other files of their samples |
 | `dataset/build_hf_dataset.py`, `dataset/dataset_card.md` | Builds the dataset folder with its card from verified rows, and uploads it |
 | `dataset/check_dataset.py` | Checks a built dataset folder, and the Hub against it |
+| `dataset/rows_archive.py` | Packs the verified rows into one archive for a repository of their own, and uploads it |
 | `after_upload.py` | Renews the numbers on the documentation page and the reference value of the shared `simulate` test |
 | `euler/` | The cluster scripts: environment check, submit, status, collect, and the job itself (`flexure_job.sh`). The comment at the top of each explains it; the ones you run also print it with `--help` |
 | `specs/` | The batch files that ran: the pilot `t03`, the solver-limit test `itertest`, blocks 1 to 10, the reruns of block 1, and the plan of blocks 2 onwards (`plans/from_block002.json`) |
@@ -149,14 +150,26 @@ First give the new dataset its id: the builder, the upload, `check_dataset --hub
 read it from `DATASET_ID` in `engibench/problems/flexure3d/v0.py`. In the lab's EngiBench a new dataset
 means a new version of the problem; agree with the maintainers how.
 
+To include version 0, put its rows next to the new ones. They are in the dataset repository
+[`svmarti/flexure_3d_v0_rows`](https://huggingface.co/datasets/svmarti/flexure_3d_v0_rows) (98 MB, no
+login needed):
+
+```bash
+hf download svmarti/flexure_3d_v0_rows --repo-type dataset --local-dir v0_rows
+(cd v0_rows && sha256sum -c SHA256SUMS && tar -xzf flexure_3d_v0_rows.tar.gz)
+cp -r v0_rows/rows/* rows/
+```
+
+`sha256sum` must say `OK`. This adds 13 batch folders to `rows/`: `t03`, `itertest`, `block001`,
+`block001-rerun` and `block002` to `block010`. Version 0 was built from exactly these, and built from them
+alone the builder gives the data files of revision `4ffe96b1d0` again, byte for byte. Then build and check:
+
 ```bash
 python -m tools.flexure3d.dataset.build_hf_dataset --status "Version 1: ..." --out flexure_3d_v1 rows/*
 python -m tools.flexure3d.dataset.check_dataset flexure_3d_v1 --rows rows
 ```
 
-`ROWS` folders are given one per batch. To include version 0, add its 13 row folders (`t03`,
-`itertest`, `block001`, `block001-rerun`, `block002` to `block010`); version 0 was built from exactly
-these. The builder prints the rows per split and every flagged row with its reason, writes the card with
+`ROWS` folders are given one per batch. The builder prints the rows per split and every flagged row with its reason, writes the card with
 all its tables, and loads the folder again to check it. `check_dataset` compares every column with the
 verified rows, thresholds every design again, and looks for paths and names in the texts; it must end
 with "paths, user or node names, addresses: none".
@@ -172,6 +185,17 @@ python -m tools.flexure3d.dataset.check_dataset flexure_3d_v1 --rows rows --hub
 ```
 
 Name the Hub revision (`revision ...` in its first line) wherever you report results.
+
+Then publish the rows of the new version, so that the next one can build on them. This writes the archive,
+its checksum and a README into a folder, and uploads it to `<DATASET_ID>_rows`:
+
+```bash
+python -m tools.flexure3d.dataset.rows_archive pack rows --out rows_upload --revision <the Hub revision>
+python -m tools.flexure3d.dataset.rows_archive push rows_upload
+```
+
+Before you push, look through the texts of a few rows for anything personal; the rows of version 0 were
+scanned field by field and hold no paths, user, host or account names, and no job ids.
 
 ### 8. Renew the page and the reference value (locally)
 
@@ -204,9 +228,6 @@ run `pytest -m slow tests/test_flexure3d.py` where a container runtime is availa
 
 ## Open ends
 
-- **The rows of version 0 are not public.** The dataset on the Hub has the published columns, but the
-  builder needs the row folders (`row.json` and `row.npz`, 101 MB for all 1,042), which also hold the run
-  settings and the provenance. They are kept by the people who made version 0; ask the IDEAL Lab.
 - **The copy of `flexure_to` in the package is not used by the job scripts.** It has the same files as
   `TO_fixtures` at `v1.5.2`, but `check_env.sh` checks for a git clone at that tag, and `flexure_to` takes
   the commit that goes into every row from the git checkout it runs in. Using the copy needs a change to
