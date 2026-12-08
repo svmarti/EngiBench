@@ -2,6 +2,8 @@
 # See https://pre-commit.com/hooks.html for more hooks
 ---
 default_install_hook_types: [pre-commit, commit-msg]
+# A copy of another project, kept byte for byte
+exclude: ^engibench/problems/flexure3d/vendor/
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v5.0.0
