@@ -38,7 +38,7 @@ change its `test` split under existing results.
 | `after_upload.py` | Renews the numbers on the documentation page and the reference value of the shared `simulate` test |
 | `euler/` | The cluster scripts: environment check, submit, status, collect, and the job itself (`flexure_job.sh`). The comment at the top of each explains it; the ones you run also print it with `--help` |
 | `specs/` | The batch files that ran: the pilot `t03`, the solver-limit test `itertest`, blocks 1 to 10, the reruns of block 1, and the plan of blocks 2 onwards (`plans/from_block002.json`) |
-| `check/`, `evaluate/` | Checks of the problem on the cluster (task T07), and the simulation of generated designs for the ML study |
+| `check/`, `evaluate/` | Checks of the problem on the cluster (tasks T07 and T09; `submit_check.sh branch` checks a clean checkout of a branch), and the simulation of generated designs for the ML study |
 | `runs/t01/` | Run files of the first timing tests |
 | `tests/flexure3d/` (top folder) | The tests of these tools: `pytest tests/flexure3d` |
 

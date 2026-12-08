@@ -4,6 +4,11 @@
 `check_job.sh` runs this in a batch job with the Python environment that has EngiBench
 installed. The designs and the expected responses are rows in the store.
 
+Modes: `smoke` (coarse meshes, minutes), `full` (the cases of task T07), and `branch` (task T09):
+a clean checkout of the branch for the pull request, installed into a fresh environment, without
+the tools. It checks where EngiBench and flexure_to are imported from, simulates and optimises on
+coarse meshes, and runs the slow tests of that checkout.
+
 Results, rewritten after every check, in the folder given by --out:
 
     results.txt          one line per check, with a verdict
@@ -20,6 +25,7 @@ job until its limit, and the next ones would most likely hang too.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -206,8 +212,8 @@ def slotted_cube(n: int) -> npt.NDArray[np.float32]:
     return design
 
 
-def smoke(checks: Checks) -> None:
-    """Coarse meshes, minutes: what does not depend on the mesh."""
+def smoke(checks: Checks, only: Sequence[str] | None = None) -> None:
+    """Coarse meshes, minutes: what does not depend on the mesh. `only` names the checks to run."""
     problem, runner = checks.problem, checks.runner
     few: dict[str, Any] = {"n": 10, "ranks": min(checks.ranks, 4), "discrete": False}
     slotted = slotted_cube(10)
@@ -263,11 +269,37 @@ def smoke(checks: Checks) -> None:
         largest = same(result.history[0].alpha, solved[2].alpha, floor, "the first cycle against the given design")
         return f"the first cycle has the response of the given design, to {largest:.1e}"
 
-    checks.run("batch", "n = 10, 4 designs in one container", batch)
-    checks.run("singles", "n = 10, the same designs one by one", singles)
-    checks.run("limit", f"n = 16, {checks.ranks} ranks, stopped and then solved", limit)
-    checks.run("optimize", "n = 10, 5 cycles", optimize)
-    checks.run("warm-start", "n = 10, 2 cycles from a given design", warm_start)
+    for name, what, check in (
+        ("batch", "n = 10, 4 designs in one container", batch),
+        ("singles", "n = 10, the same designs one by one", singles),
+        ("limit", f"n = 16, {checks.ranks} ranks, stopped and then solved", limit),
+        ("optimize", "n = 10, 5 cycles", optimize),
+        ("warm-start", "n = 10, 2 cycles from a given design", warm_start),
+    ):
+        if only is None or name in only:
+            checks.run(name, what, check)
+
+
+# ---------------------------------------------------------------- the branch of the pull request (T09)
+def branch(checks: Checks, checkout: Path) -> None:
+    """A clean checkout of the branch for the pull request, installed into a fresh environment."""
+
+    def where(out: dict[str, Any]) -> str:
+        import engibench  # noqa: PLC0415
+
+        out["python"], out["engibench"], out["flexure_to"] = sys.prefix, engibench.__file__, str(source.source_dir())
+        environment = Path(sys.prefix).resolve()
+        require(
+            Path(engibench.__file__).resolve().is_relative_to(environment), f"EngiBench comes from {engibench.__file__}"
+        )
+        require(source.source_dir() == source.COPY, f"flexure_to comes from {source.source_dir()}")
+        require(importlib.util.find_spec("tools") is None, "a module `tools` can be imported")
+        require(not (checkout / "tools").exists(), f"{checkout} has a folder tools")
+        return f"EngiBench and the copy of flexure_to {source.version()} from {environment.name}; no tools"
+
+    checks.run("where", "the package comes from the fresh environment", where)
+    smoke(checks, only=("batch", "optimize"))
+    checks.run("slow-tests", "the slow tests of the checkout, with the container", slow_tests(checks, checkout / "tests"))
 
 
 # ---------------------------------------------------------------- the cases of task T07
@@ -392,7 +424,12 @@ def full(checks: Checks, store: Path, tests: Path) -> None:
 def main() -> int:
     """Run the checks; see the module text."""
     parser = argparse.ArgumentParser(description="Check Flexure3D on Euler.")
-    parser.add_argument("mode", choices=("smoke", "full"), help="smoke: coarse meshes; full: the cases of task T07")
+    parser.add_argument(
+        "mode",
+        choices=("smoke", "full", "branch"),
+        help="smoke: coarse meshes; full: the cases of task T07; branch: a clean checkout (task T09)",
+    )
+    parser.add_argument("--checkout", type=Path, help="branch: the clean checkout of the branch, for its tests")
     parser.add_argument("--store", type=Path, required=True, help="folder with the batches t03 and block001")
     parser.add_argument("--out", type=Path, required=True, help="folder for the results")
     parser.add_argument("--ranks", type=int, required=True, help="MPI ranks of the checks that do not use the default")
@@ -401,6 +438,10 @@ def main() -> int:
     checks = Checks(args.out, args.ranks, args.timeout)
     if args.mode == "smoke":
         smoke(checks)
+    elif args.mode == "branch":
+        if args.checkout is None:
+            parser.error("branch needs --checkout")
+        branch(checks, args.checkout)
     else:
         full(checks, args.store, Path(__file__).resolve().parents[3] / "tests")
     wrong = [r["check"] for r in checks.results if not r["ok"]]

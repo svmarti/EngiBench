@@ -8,10 +8,11 @@
 # starts the container itself, with the copy of flexure_to from its own package.
 #
 # Environment:
-#   FX_MODE      smoke or full
+#   FX_MODE      smoke, full or branch
 #   FX_RUN_DIR   the job's folder inside $FLEXURE_SCRATCH
 #   FX_RANKS     MPI ranks
 #   FX_VENV      Python environment with EngiBench, scipy and pytest
+#   FX_CHECKOUT  branch only: the clean checkout of the branch, whose tests are run
 #   FIREDRAKE_SIF, FLEXURE_ENGIBENCH_DIR, FLEXURE_SCRATCH, FLEXURE_STORE  from the env file
 #
 #SBATCH --nodes=1
@@ -38,6 +39,13 @@ done
 [[ -d "$FX_RUN_DIR" ]] || die "$FX_RUN_DIR does not exist"
 [[ -x "$FX_VENV/bin/python" ]] || die "$FX_VENV has no bin/python"
 command -v apptainer >/dev/null 2>&1 || die "apptainer is not on PATH"
+extra=()
+if [[ "$FX_MODE" == branch ]]; then
+  [[ -d "${FX_CHECKOUT:-}/tests" ]] || die "FX_CHECKOUT must be a checkout with a folder tests, got '${FX_CHECKOUT:-}'"
+  extra=(--checkout "$FX_CHECKOUT")
+  # Nothing but the fresh environment may supply EngiBench.
+  unset PYTHONPATH
+fi
 
 # The env file names the clone of TO_fixtures for the dataset jobs. Here the copy in the
 # package has to be enough.
@@ -74,12 +82,13 @@ say "==== $FX_MODE check, job ${SLURM_JOB_ID:-?} on $(hostname), $FX_RANKS rank(
   lscpu 2>/dev/null | grep -E '^Model name' || true
   apptainer --version 2>&1 || true
   printf 'engibench_commit %s\n' "$(git -C "$FLEXURE_ENGIBENCH_DIR" describe --always --dirty --exclude '*' 2>/dev/null || echo '?')"
+  [[ "$FX_MODE" != branch ]] || printf 'checkout_commit %s\n' "$(git -C "$FX_CHECKOUT" log -1 --format='%h %s' 2>/dev/null || echo '?')"
   "$FX_VENV/bin/python" --version
   "$FX_VENV/bin/python" -m pip list 2>/dev/null | grep -i -E '^(numpy|scipy|datasets|gymnasium|matplotlib|engibench|pytest) ' || true
 } >node.txt 2>&1
 
 rc=0
 "$FX_VENV/bin/python" "$FLEXURE_ENGIBENCH_DIR/tools/flexure3d/check/check_problem.py" "$FX_MODE" \
-  --store "$FLEXURE_STORE" --out "$FX_RUN_DIR" --ranks "$FX_RANKS" || rc=$?
+  --store "$FLEXURE_STORE" --out "$FX_RUN_DIR" --ranks "$FX_RANKS" "${extra[@]}" || rc=$?
 say "check_problem.py: exit $rc"
 exit "$rc"
