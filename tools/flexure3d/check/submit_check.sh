@@ -24,8 +24,9 @@
 # The job does not use the clone of TO_fixtures, and its name does not start with fx3d-, so
 # submit_batch.sh does not wait for it.
 #
-# Results go to $FLEXURE_SCRATCH/check/<mode>-<UTC time>/: results.txt first. For branch the
-# clone and the environment are there too (EngiBench/, venv/, install.log).
+# Results go to $FLEXURE_SCRATCH/check/<mode>-<UTC time>/: results.txt first, and job_id.txt.
+# For branch the clone and the environment go to $FLEXURE_SCRATCH/check-env/<UTC time>/ (EngiBench/,
+# venv/), and install.log to the results. collect_check.sh packs the results.
 #
 # Options:
 #   --branch NAME  the branch to check (branch only)
@@ -115,7 +116,8 @@ command -v sbatch >/dev/null 2>&1 || fx_die "sbatch not found: run this on a log
 OLD_VENV="${FLEXURE_VENV:-$HOME/flexure3d/venv}"
 [[ -x "$OLD_VENV/bin/python" ]] || fx_die "no Python environment in $OLD_VENV"
 unset FLEXURE_TO_FIXTURES_DIR
-RUN_DIR="$FLEXURE_SCRATCH/check/$MODE-$(date -u '+%Y%m%dT%H%M%SZ')"
+STAMP="$(date -u '+%Y%m%dT%H%M%SZ')"
+RUN_DIR="$FLEXURE_SCRATCH/check/$MODE-$STAMP"
 
 if [[ "$MODE" == branch ]]; then
   ORIGIN="$(git -C "$FLEXURE_ENGIBENCH_DIR" remote get-url origin)" || fx_die "$FLEXURE_ENGIBENCH_DIR has no remote origin"
@@ -126,13 +128,13 @@ if [[ "$MODE" == branch ]]; then
   [[ "$(printf '%s\n' 22.3 "$pip_version" | sort -V | head -n 1)" == 22.3 ]] ||
     fx_die "the pip of $OLD_VENV is $pip_version; pip --python needs 22.3 or later ($OLD_VENV/bin/python -m pip install -U pip)"
   command -v python3 >/dev/null 2>&1 || fx_die "python3 not found"
-  CHECKOUT="$RUN_DIR/EngiBench"
-  VENV="$RUN_DIR/venv"
+  CHECKOUT="$FLEXURE_SCRATCH/check-env/$STAMP/EngiBench"
+  VENV="$FLEXURE_SCRATCH/check-env/$STAMP/venv"
   echo "branch:   $BRANCH on $ORIGIN"
   echo "checkout: $CHECKOUT"
   echo "python:   $VENV (new, $(python3 --version 2>&1)), installed with pip $pip_version"
   if [[ "$DRY_RUN" -eq 0 ]]; then
-    mkdir -p "$RUN_DIR"
+    mkdir -p "$RUN_DIR" "$(dirname "$CHECKOUT")"
     echo "cloning and installing; this takes a few minutes. The log is $RUN_DIR/install.log"
     {
       git clone --quiet --depth 1 --branch "$BRANCH" "$ORIGIN" "$CHECKOUT"
@@ -186,5 +188,6 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
 fi
 mkdir -p "$RUN_DIR"
 out="$(env "${envs[@]}" sbatch --parsable --export=ALL "${args[@]}" "$SCRIPT_DIR/check_job.sh" 2>&1)" || fx_die "sbatch failed: $out"
+printf '%s\n' "${out%%;*}" >"$RUN_DIR/job_id.txt"
 echo "submitted: job ${out%%;*}"
 echo "results:   $RUN_DIR/results.txt"
