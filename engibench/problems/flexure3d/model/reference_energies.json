@@ -1,0 +1,128 @@
+[
+  {
+    "flexure_to": "1.5.2",
+    "settings": {
+      "mesh.n": 16,
+      "mesh.filter_radius": 1.6,
+      "motion.compliant_dofs": [
+        "tz"
+      ],
+      "optimise.se_constraints": [
+        0.05,
+        0.05,
+        0.05,
+        0.05,
+        0.05,
+        0.05
+      ],
+      "material.geometric_nonlinear": false,
+      "material.material_nonlinear": false,
+      "solver.ramp_dt0": 1.0,
+      "solver.ramp_dt_max": 1.0,
+      "material.preset": "fibreflex40d",
+      "motion.translation_load_mm": 2.0,
+      "motion.rotation_load_rad": 0.1,
+      "motion.ceiling_climb_trans_mm": 0.0,
+      "motion.ceiling_climb_rot_rad": 0.0,
+      "motion.ceiling_reduce_trans_mm": 0.5,
+      "motion.ceiling_reduce_rot_rad": 0.02,
+      "motion.ceiling_floor_trans_mm": 0.0,
+      "motion.ceiling_floor_rot_rad": 0.0,
+      "motion.w0_grid_rot_rad": 0.02,
+      "solver.linear_max_it": 1000,
+      "solver.ramp_dt_min": 0.5
+    },
+    "energies": {
+      "tx": 448.84202723083024,
+      "ty": 448.8420272456667,
+      "tz": 2192.5809550238355,
+      "rx": 701.8977996134576,
+      "ry": 701.8977996058793,
+      "rz": 339.9620064045761
+    }
+  },
+  {
+    "flexure_to": "1.5.2",
+    "settings": {
+      "mesh.n": 24,
+      "mesh.filter_radius": 2.4,
+      "motion.compliant_dofs": [
+        "tz"
+      ],
+      "optimise.se_constraints": [
+        0.05,
+        0.05,
+        0.05,
+        0.05,
+        0.05,
+        0.05
+      ],
+      "material.geometric_nonlinear": false,
+      "material.material_nonlinear": false,
+      "solver.ramp_dt0": 1.0,
+      "solver.ramp_dt_max": 1.0,
+      "material.preset": "fibreflex40d",
+      "motion.translation_load_mm": 2.0,
+      "motion.rotation_load_rad": 0.1,
+      "motion.ceiling_climb_trans_mm": 0.0,
+      "motion.ceiling_climb_rot_rad": 0.0,
+      "motion.ceiling_reduce_trans_mm": 0.5,
+      "motion.ceiling_reduce_rot_rad": 0.02,
+      "motion.ceiling_floor_trans_mm": 0.0,
+      "motion.ceiling_floor_rot_rad": 0.0,
+      "motion.w0_grid_rot_rad": 0.02,
+      "solver.linear_max_it": 1000,
+      "solver.ramp_dt_min": 0.5
+    },
+    "energies": {
+      "tx": 434.31249628649226,
+      "ty": 434.3124962834225,
+      "tz": 2124.3158664264583,
+      "rx": 674.2258824163455,
+      "ry": 674.2258824031314,
+      "rz": 336.10455504323863
+    }
+  },
+  {
+    "flexure_to": "1.5.2",
+    "settings": {
+      "mesh.n": 32,
+      "mesh.filter_radius": 3.2,
+      "motion.compliant_dofs": [
+        "tz"
+      ],
+      "optimise.se_constraints": [
+        0.05,
+        0.05,
+        0.05,
+        0.05,
+        0.05,
+        0.05
+      ],
+      "material.geometric_nonlinear": false,
+      "material.material_nonlinear": false,
+      "solver.ramp_dt0": 1.0,
+      "solver.ramp_dt_max": 1.0,
+      "material.preset": "fibreflex40d",
+      "motion.translation_load_mm": 2.0,
+      "motion.rotation_load_rad": 0.1,
+      "motion.ceiling_climb_trans_mm": 0.0,
+      "motion.ceiling_climb_rot_rad": 0.0,
+      "motion.ceiling_reduce_trans_mm": 0.5,
+      "motion.ceiling_reduce_rot_rad": 0.02,
+      "motion.ceiling_floor_trans_mm": 0.0,
+      "motion.ceiling_floor_rot_rad": 0.0,
+      "motion.w0_grid_rot_rad": 0.02,
+      "solver.linear_max_it": 1000,
+      "solver.ramp_dt_min": 0.5
+    },
+    "energies": {
+      "tx": 427.8232776945754,
+      "ty": 427.82327768552216,
+      "tz": 2094.3261056332135,
+      "rx": 662.6677123643426,
+      "ry": 662.6677123670531,
+      "rz": 334.50317769819037
+    }
+  }
+]
